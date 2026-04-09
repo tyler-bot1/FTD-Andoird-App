@@ -1,0 +1,81 @@
+[versions]
+agp = "8.7.3"
+kotlin = "2.0.21"
+composeBom = "2024.10.01"
+hilt = "2.51.1"
+hiltNavigationCompose = "1.2.0"
+retrofit = "2.11.0"
+okhttp = "4.12.0"
+kotlinxSerialization = "1.7.3"
+retrofitKotlinxSerializer = "1.0.0"
+room = "2.6.1"
+datastore = "1.1.1"
+securityCrypto = "1.0.0"
+navigationCompose = "2.8.3"
+lifecycle = "2.8.7"
+coroutines = "1.9.0"
+splashscreen = "1.0.1"
+coil = "2.7.0"
+jwtDecode = "2.0.2"
+coreKtx = "1.13.1"
+activityCompose = "1.9.3"
+
+[libraries]
+# Compose
+compose-bom                   = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+compose-ui                    = { group = "androidx.compose.ui", name = "ui" }
+compose-ui-tooling            = { group = "androidx.compose.ui", name = "ui-tooling" }
+compose-ui-tooling-preview    = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+compose-material3             = { group = "androidx.compose.material3", name = "material3" }
+compose-material-icons        = { group = "androidx.compose.material", name = "material-icons-extended" }
+compose-foundation            = { group = "androidx.compose.foundation", name = "foundation" }
+activity-compose              = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+
+# Navigation
+navigation-compose            = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
+hilt-navigation-compose       = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hiltNavigationCompose" }
+
+# Lifecycle / ViewModel
+lifecycle-runtime             = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+lifecycle-viewmodel-compose   = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+
+# Hilt
+hilt-android                  = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
+hilt-compiler                 = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
+
+# Retrofit + OkHttp
+retrofit                      = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
+okhttp                        = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+okhttp-logging                = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp" }
+retrofit-kotlinx-serialization = { group = "com.jakewharton.retrofit", name = "retrofit2-kotlinx-serialization-converter", version.ref = "retrofitKotlinxSerializer" }
+
+# Kotlinx Serialization
+kotlinx-serialization-json    = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+
+# Room
+room-runtime                  = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+room-ktx                      = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
+room-compiler                 = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+
+# DataStore
+datastore-preferences         = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
+
+# Security
+security-crypto               = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
+
+# Coroutines
+coroutines-android            = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+
+# Misc
+core-ktx                      = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+splashscreen                  = { group = "androidx.core", name = "core-splashscreen", version.ref = "splashscreen" }
+coil-compose                  = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+jwt-decode                    = { group = "com.auth0.android", name = "jwtdecode", version.ref = "jwtDecode" }
+
+[plugins]
+android-application           = { id = "com.android.application", version.ref = "agp" }
+kotlin-android                = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-serialization          = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+kotlin-compose                = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+hilt                          = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+ksp                           = { id = "com.google.devtools.ksp", version = "2.0.21-1.0.27" }

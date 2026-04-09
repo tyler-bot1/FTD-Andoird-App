@@ -1,0 +1,8 @@
+## Copy this file to local.properties and fill in your values.
+## local.properties is .gitignored — never commit it.
+
+# Path to your Android SDK installation
+sdk.dir=C\:\\Users\\<YourUser>\\AppData\\Local\\Android\\Sdk
+
+# Override API base URL (defaults to dev Railway URL if omitted)
+# API_BASE_URL=https://full-throttle-diag-app1-dev.up.railway.app
