@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Minimal theme — just enough for the splash screen. Compose handles everything else. -->
 <resources>
+    <!-- Splash screen theme — used until MainActivity.installSplashScreen() is called -->
     <style name="Theme.FullThrottleDiag" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">#0A0A0A</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="postSplashScreenTheme">@style/Theme.FullThrottleDiag.Main</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.FullThrottleDiag.NoActionBar</item>
     </style>
 
-    <style name="Theme.FullThrottleDiag.Main" parent="android:Theme.Material.NoTitleBar">
+    <!-- Base theme after splash — Compose handles all theming from here -->
+    <style name="Theme.FullThrottleDiag.NoActionBar" parent="android:Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">#0A0A0A</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>
