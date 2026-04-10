@@ -3,7 +3,9 @@ package com.fullthrottlediag.app.core.api
 import com.fullthrottlediag.app.core.model.AddReadingRequest
 import com.fullthrottlediag.app.core.model.AdminEvent
 import com.fullthrottlediag.app.core.model.AdminMetrics
+import com.fullthrottlediag.app.core.model.AdminSessionsPage
 import com.fullthrottlediag.app.core.model.AdminShop
+import com.fullthrottlediag.app.core.model.DeviceTelemetryRow
 import com.fullthrottlediag.app.core.model.AdminUser
 import com.fullthrottlediag.app.core.model.AuditLog
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
@@ -11,13 +13,16 @@ import com.fullthrottlediag.app.core.model.CreateUserRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.model.GoogleAllowlistEntry
+import com.fullthrottlediag.app.core.device.DeviceTelemetryPayload
+import com.fullthrottlediag.app.core.model.AccessLogEntry
 import com.fullthrottlediag.app.core.model.MaintenanceScanResult
 import com.fullthrottlediag.app.core.model.NhtsaRecallResult
 import com.fullthrottlediag.app.core.model.OdbReading
 import com.fullthrottlediag.app.core.model.RegisteredDevice
-import com.fullthrottlediag.app.core.model.TuningAdvisorResult
+import com.fullthrottlediag.app.core.model.SessionNoteDto
 import com.fullthrottlediag.app.core.model.User
 import kotlinx.serialization.Serializable
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -62,6 +67,15 @@ data class SessionNoteResponse(val id: Int? = null, val content: String? = null)
 @Serializable
 data class AdminSessionNoteRequest(val note: String)
 
+@Serializable
+data class RegisterDeviceRequest(
+    val deviceFingerprint: String,
+    val deviceName: String,
+    val platform: String? = "android",
+    val model: String? = null,
+    val appVersion: String? = null,
+)
+
 // ── API Service ───────────────────────────────────────────────────────────────
 
 interface FtdApiService {
@@ -79,6 +93,12 @@ interface FtdApiService {
     @POST("auth/google")
     suspend fun googleAuth(@Body body: GoogleAuthRequest): Response<LoginResponse>
 
+    @POST("auth/register-device")
+    suspend fun registerDevice(@Body body: RegisterDeviceRequest): Response<GenericOkResponse>
+
+    @POST("telemetry/device")
+    suspend fun postDeviceTelemetry(@Body body: DeviceTelemetryPayload): Response<GenericOkResponse>
+
     // ── Sessions ──────────────────────────────────────────────────────────────
     @GET("diagnostics/sessions")
     suspend fun getSessions(): Response<List<DiagnosticSession>>
@@ -89,8 +109,9 @@ interface FtdApiService {
     @GET("diagnostics/sessions/{id}")
     suspend fun getSession(@Path("id") id: Int): Response<DiagnosticSession>
 
+    /** 204 No Content on success — use ResponseBody so Retrofit does not require a JSON body. */
     @DELETE("diagnostics/sessions/{id}")
-    suspend fun deleteSession(@Path("id") id: Int): Response<GenericOkResponse>
+    suspend fun deleteSession(@Path("id") id: Int): Response<ResponseBody>
 
     @POST("diagnostics/sessions/{id}/readings")
     suspend fun addReading(
@@ -107,8 +128,8 @@ interface FtdApiService {
     @POST("diagnostics/sessions/{id}/maintenance-scan")
     suspend fun maintenanceScan(@Path("id") id: Int): Response<MaintenanceScanResult>
 
-    @POST("diagnostics/sessions/{id}/tuning-advisor")
-    suspend fun tuningAdvisor(@Path("id") id: Int): Response<TuningAdvisorResult>
+    @GET("diagnostics/sessions/{id}/notes")
+    suspend fun listSessionNotes(@Path("id") id: Int): Response<List<SessionNoteDto>>
 
     @POST("diagnostics/sessions/{id}/notes")
     suspend fun addSessionNote(
@@ -165,17 +186,23 @@ interface FtdApiService {
     @GET("admin/shops")
     suspend fun adminShops(): Response<List<AdminShop>>
 
+    @GET("admin/devices")
+    suspend fun adminDeviceTelemetry(@Query("limit") limit: Int = 200): Response<List<DeviceTelemetryRow>>
+
     @GET("admin/sessions")
     suspend fun adminSessions(
         @Query("search") search: String? = null,
         @Query("status") status: String? = null,
-    ): Response<List<DiagnosticSession>>
+        @Query("limit") limit: Int? = null,
+        @Query("offset") offset: Int? = null,
+        @Query("shopId") shopId: Int? = null,
+    ): Response<AdminSessionsPage>
 
     @GET("admin/events")
     suspend fun adminEvents(@Query("limit") limit: Int = 50): Response<List<AdminEvent>>
 
     @GET("admin/logs")
-    suspend fun adminLogs(): Response<List<String>>
+    suspend fun adminLogs(): Response<List<AccessLogEntry>>
 
     @GET("admin/audit-logs")
     suspend fun auditLogs(): Response<List<AuditLog>>

@@ -98,6 +98,42 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
+    fun saveNotes(id: Int, notes: String) {
+        viewModelScope.launch { diagRepo.updateNotes(id, notes) }
+    }
+
+    fun maintenanceScan(id: Int, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            when (val r = diagRepo.maintenanceScan(id)) {
+                is FtdResult.Success -> onResult(formatMaintenanceResult(r.data))
+                is FtdResult.Error   -> onResult("Error: ${r.message}")
+                else -> {}
+            }
+        }
+    }
+
+    private fun formatMaintenanceResult(data: com.fullthrottlediag.app.core.model.MaintenanceScanResult): String {
+        val recs = data.recommendations
+        if (recs.isEmpty()) return "No recommendations"
+        return recs.joinToString("\n\n—\n\n") { m ->
+            buildString {
+                m.title?.let { appendLine(it) }
+                m.priority?.let { appendLine("Priority: $it") }
+                m.detail?.let { appendLine(it) }
+                m.serviceItem?.let { appendLine("Service: $it") }
+                m.estimatedValue?.let { appendLine("Est: $it") }
+            }.trim()
+        }
+    }
+
+    fun demoSeed(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            diagRepo.demoSeed()
+            refresh()
+            onDone()
+        }
+    }
+
     fun clearError() {
         if (_uiState.value is SessionsUiState.Error) _uiState.value = SessionsUiState.Idle
     }

@@ -10,3 +10,6 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.orig
+
+# Local OAuth client files — never commit
+Oauth Client ID/

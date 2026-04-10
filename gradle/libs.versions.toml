@@ -19,6 +19,8 @@ coil = "2.7.0"
 jwtDecode = "2.0.2"
 coreKtx = "1.13.1"
 activityCompose = "1.9.3"
+credentialManager = "1.3.0"
+googleid = "1.1.1"
 
 [libraries]
 # Compose
@@ -71,6 +73,11 @@ core-ktx                      = { group = "androidx.core", name = "core-ktx", ve
 splashscreen                  = { group = "androidx.core", name = "core-splashscreen", version.ref = "splashscreen" }
 coil-compose                  = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 jwt-decode                    = { group = "com.auth0.android", name = "jwtdecode", version.ref = "jwtDecode" }
+
+# Credential Manager (Google Sign-In)
+credentials                   = { group = "androidx.credentials", name = "credentials", version.ref = "credentialManager" }
+credentials-play-services     = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentialManager" }
+googleid                      = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 
 [plugins]
 android-application           = { id = "com.android.application", version.ref = "agp" }

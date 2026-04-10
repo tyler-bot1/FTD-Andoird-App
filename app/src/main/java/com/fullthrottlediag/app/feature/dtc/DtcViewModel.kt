@@ -30,6 +30,14 @@ class DtcViewModel @Inject constructor(
         }
     }
 
+    /** From dashboard `/dtc/P0300` parity — load once when route provides a code. */
+    fun setInitialFromRoute(code: String) {
+        val c = code.trim().uppercase()
+        if (c.isBlank()) return
+        _query.value = c
+        lookup()
+    }
+
     fun lookup() {
         val code = _query.value.trim()
         if (code.isBlank()) return

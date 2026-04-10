@@ -20,6 +20,10 @@ class AuthRepository @Inject constructor(
     private val _currentUser = MutableStateFlow<User?>(null)
     val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
 
+    private val _loggedIn = MutableStateFlow(tokenStore.hasToken())
+    /** Reflects token presence; stays in sync when [logout] is called from anywhere (e.g. device revoke). */
+    val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
+
     val isLoggedIn get() = tokenStore.hasToken()
 
     suspend fun login(username: String, password: String): FtdResult<User> {
@@ -28,6 +32,7 @@ class AuthRepository @Inject constructor(
             if (response.isSuccessful) {
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
+                _loggedIn.value = true
                 _currentUser.value = body.user
                 FtdResult.Success(body.user)
             } else {
@@ -44,6 +49,7 @@ class AuthRepository @Inject constructor(
             if (response.isSuccessful) {
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
+                _loggedIn.value = true
                 _currentUser.value = body.user
                 FtdResult.Success(body.user)
             } else {
@@ -59,6 +65,7 @@ class AuthRepository @Inject constructor(
             val response = api.me()
             if (response.isSuccessful) {
                 val user = response.body()!!
+                _loggedIn.value = true
                 _currentUser.value = user
                 FtdResult.Success(user)
             } else {
@@ -77,6 +84,7 @@ class AuthRepository @Inject constructor(
             val response = api.refresh()
             if (response.isSuccessful) {
                 tokenStore.saveToken(response.body()!!.token)
+                _loggedIn.value = true
                 true
             } else {
                 false
@@ -88,6 +96,7 @@ class AuthRepository @Inject constructor(
 
     fun logout() {
         tokenStore.clearToken()
+        _loggedIn.value = false
         _currentUser.value = null
     }
 

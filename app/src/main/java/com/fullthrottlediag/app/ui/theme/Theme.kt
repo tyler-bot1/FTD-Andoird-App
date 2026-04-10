@@ -1,52 +1,60 @@
 package com.fullthrottlediag.app.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 
 private val FtdDarkColors = darkColorScheme(
-    primary            = FtdOrange,
-    onPrimary          = FtdGray950,
-    primaryContainer   = FtdOrangeDark,
-    onPrimaryContainer = FtdGray100,
-    secondary          = FtdAmber,
-    onSecondary        = FtdGray950,
-    tertiary           = FtdInfo,
-    background         = FtdGray950,
-    onBackground       = FtdGray100,
-    surface            = FtdGray900,
-    onSurface          = FtdGray100,
-    surfaceVariant     = FtdGray800,
-    onSurfaceVariant   = FtdGray300,
-    outline            = FtdGray600,
-    error              = FtdError,
-    onError            = FtdGray100,
+    primary              = FtdAmber,
+    onPrimary            = FtdNavy,
+    primaryContainer     = FtdAmberDark,
+    onPrimaryContainer   = FtdOnDark,
+    secondary            = FtdSlate,
+    onSecondary          = FtdOnDark,
+    secondaryContainer   = FtdMuted,
+    onSecondaryContainer = FtdOnDark,
+    tertiary             = FtdInfo,
+    onTertiary           = FtdNavy,
+    background           = FtdNavy,
+    onBackground         = FtdOnDark,
+    surface              = FtdNavyCard,
+    onSurface            = FtdOnDark,
+    surfaceVariant       = FtdNavyElevated,
+    onSurfaceVariant     = FtdMutedText,
+    outline              = FtdNavyBorder,
+    outlineVariant       = FtdMuted,
+    error                = FtdError,
+    onError              = FtdNavy,
+    errorContainer       = Color(0xFF7F1D1D),
+    onErrorContainer     = FtdError,
+    inverseSurface       = FtdOnDark,
+    inverseOnSurface     = FtdNavy,
 )
 
 private val FtdLightColors = lightColorScheme(
-    primary            = FtdOrangeDark,
-    onPrimary          = FtdSurface,
-    primaryContainer   = FtdOrangeLight,
-    onPrimaryContainer = FtdGray900,
-    secondary          = FtdAmber,
-    onSecondary        = FtdGray900,
-    background         = FtdBackground,
-    onBackground       = FtdGray900,
-    surface            = FtdSurface,
-    onSurface          = FtdGray900,
-    error              = FtdError,
-    onError            = FtdSurface,
+    primary              = FtdAmberDark,
+    onPrimary            = FtdLightSurface,
+    primaryContainer     = FtdAmberLight,
+    onPrimaryContainer   = FtdNavy,
+    secondary            = FtdSlate,
+    onSecondary          = FtdLightSurface,
+    background           = FtdLightBg,
+    onBackground         = FtdNavy,
+    surface              = FtdLightSurface,
+    onSurface            = FtdNavy,
+    error                = FtdError,
+    onError              = FtdLightSurface,
 )
 
 @Composable
 fun FtdTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
+    // FTD is always dark — matches web app which forces class="dark"
     MaterialTheme(
-        colorScheme = if (darkTheme) FtdDarkColors else FtdLightColors,
+        colorScheme = FtdDarkColors,
         typography  = FtdTypography,
         content     = content,
     )

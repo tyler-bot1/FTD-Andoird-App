@@ -9,8 +9,9 @@ data class User(
     val shopName: String? = null,
     val username: String,
     val displayName: String?,
-    val role: String,  // "super_admin" | "admin" | "tech"
+    val role: String,  // "super_admin" | "shop_admin" | "technician"
 ) {
     val isSuperAdmin get() = role == "super_admin"
-    val isAdmin      get() = role == "admin" || isSuperAdmin
+    /** Shop or platform admin — can open native admin / ops surfaces (align with API roles). */
+    val isAdmin get() = role == "shop_admin" || isSuperAdmin
 }

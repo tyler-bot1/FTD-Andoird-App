@@ -88,6 +88,7 @@ class DiagnosticRepository @Inject constructor(
     suspend fun deleteSession(id: Int): FtdResult<Unit> {
         return try {
             val response = api.deleteSession(id)
+            response.body()?.close()
             if (response.isSuccessful) {
                 sessionDao.delete(id)
                 FtdResult.Success(Unit)

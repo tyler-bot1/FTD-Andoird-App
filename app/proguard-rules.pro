@@ -24,6 +24,7 @@
 # Hilt
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
+-keep class com.fullthrottlediag.app.di.ObdBluetoothEntryPoint { *; }
 
 # Room
 -keep class * extends androidx.room.RoomDatabase { *; }

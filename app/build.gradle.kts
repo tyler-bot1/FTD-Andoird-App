@@ -20,7 +20,9 @@ android {
 
         // Inject build-time API base URL — override in local.properties for prod
         buildConfigField("String", "API_BASE_URL",
-            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app"}\"")
+            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app/api"}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
+            "\"${project.findProperty("GOOGLE_WEB_CLIENT_ID") ?: "229444735933-ig5hh1ubn3q3kmjunn1s6rrn3h9nlsuj.apps.googleusercontent.com"}\"")
     }
 
     buildTypes {
@@ -99,4 +101,9 @@ dependencies {
     implementation(libs.splashscreen)
     implementation(libs.coil.compose)
     implementation(libs.jwt.decode)
+
+    // Google Sign-In via Credential Manager
+    implementation(libs.credentials)
+    implementation(libs.credentials.play.services)
+    implementation(libs.googleid)
 }
