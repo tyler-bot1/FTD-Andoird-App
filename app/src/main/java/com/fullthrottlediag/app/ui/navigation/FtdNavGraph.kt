@@ -1,0 +1,111 @@
+package com.fullthrottlediag.app.ui.navigation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
+import com.fullthrottlediag.app.feature.admin.AdminScreen
+import com.fullthrottlediag.app.feature.auth.LoginScreen
+import com.fullthrottlediag.app.feature.dashboard.DashboardScreen
+import com.fullthrottlediag.app.feature.dtc.DtcScreen
+import com.fullthrottlediag.app.feature.live.LiveDataScreen
+import com.fullthrottlediag.app.feature.sessions.NewSessionScreen
+import com.fullthrottlediag.app.feature.sessions.SessionDetailScreen
+import com.fullthrottlediag.app.feature.sessions.SessionsScreen
+import com.fullthrottlediag.app.feature.settings.SettingsScreen
+import com.fullthrottlediag.app.feature.deepdive.DeepDiveScreen
+
+@Composable
+fun FtdNavGraph(
+    navController: NavHostController,
+    startDestination: String,
+    modifier: Modifier = Modifier,
+) {
+    NavHost(navController = navController, startDestination = startDestination, modifier = modifier) {
+
+        composable(Screen.Login.route) {
+            LoginScreen(
+                onLoginSuccess = {
+                    navController.navigate(Screen.Dashboard.route) {
+                        popUpTo(Screen.Login.route) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(Screen.Dashboard.route) {
+            DashboardScreen(
+                onNavigateToSessions = { navController.navigate(Screen.Sessions.route) },
+                onNavigateToLive     = { navController.navigate(Screen.LiveData.route) },
+                onNavigateToAdmin    = { navController.navigate(Screen.Admin.route) },
+                onNavigateToNewSession = { navController.navigate(Screen.NewSession.route) },
+            )
+        }
+
+        composable(Screen.Sessions.route) {
+            SessionsScreen(
+                onSessionClick    = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
+                onNewSessionClick = { navController.navigate(Screen.NewSession.route) },
+            )
+        }
+
+        composable(Screen.NewSession.route) {
+            NewSessionScreen(
+                onSessionCreated = { id ->
+                    navController.navigate(Screen.SessionDetail.withId(id)) {
+                        popUpTo(Screen.NewSession.route) { inclusive = true }
+                    }
+                },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = Screen.SessionDetail.route,
+            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
+        ) { backStack ->
+            val sessionId = backStack.arguments?.getInt("sessionId") ?: return@composable
+            SessionDetailScreen(
+                sessionId    = sessionId,
+                onBack       = { navController.popBackStack() },
+                onDeepDive   = { navController.navigate(Screen.DeepDive.withId(sessionId)) },
+            )
+        }
+
+        composable(Screen.LiveData.route) {
+            LiveDataScreen()
+        }
+
+        composable(Screen.DtcLookup.route) {
+            DtcScreen()
+        }
+
+        composable(Screen.Settings.route) {
+            SettingsScreen(
+                onLogout = {
+                    navController.navigate(Screen.Login.route) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(Screen.Admin.route) {
+            AdminScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(
+            route = Screen.DeepDive.route,
+            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
+        ) { backStack ->
+            val sessionId = backStack.arguments?.getInt("sessionId") ?: return@composable
+            DeepDiveScreen(
+                sessionId = sessionId,
+                onBack    = { navController.popBackStack() },
+            )
+        }
+    }
+}

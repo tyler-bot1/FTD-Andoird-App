@@ -1,0 +1,111 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.hilt)
+    alias(libs.plugins.ksp)
+}
+
+android {
+    namespace = "com.fullthrottlediag.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.fullthrottlediag.app"
+        minSdk = 26          // EncryptedSharedPreferences works reliably from API 26+
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0.0-native"
+
+        // Inject build-time API base URL — override in local.properties for prod
+        buildConfigField("String", "API_BASE_URL",
+            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app"}\"")
+
+        // Observability: set OTEL_ENDPOINT=http://<YOUR_MACHINE_IP>:4318 in local.properties
+        buildConfigField("String", "OTEL_ENDPOINT",
+            "\"${project.findProperty("OTEL_ENDPOINT") ?: ""}\"")
+        buildConfigField("String", "DEVICE_LABEL",
+            "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")  
+    }
+
+    buildTypes {
+        debug {
+            isDebuggable = true
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions { jvmTarget = "17" }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    // Compose BOM — pins all compose versions coherently
+    val composeBom = platform(libs.compose.bom)
+    implementation(composeBom)
+    androidTestImplementation(composeBom)
+
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons)
+    implementation(libs.compose.foundation)
+    debugImplementation(libs.compose.ui.tooling)
+
+    implementation(libs.activity.compose)
+    implementation(libs.navigation.compose)
+    implementation(libs.hilt.navigation.compose)
+
+    // Lifecycle
+    implementation(libs.lifecycle.runtime)
+    implementation(libs.lifecycle.viewmodel.compose)
+
+    // Hilt DI
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
+
+    // Networking
+    implementation(libs.retrofit)
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.logging)
+    implementation(libs.retrofit.kotlinx.serialization)
+    implementation(libs.kotlinx.serialization.json)
+
+    // Room database (offline session cache + DTC cache)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
+
+    // DataStore (user preferences, theme, last-known permissions)
+    implementation(libs.datastore.preferences)
+
+    // Keystore-backed encrypted storage
+    implementation(libs.security.crypto)
+
+    // Coroutines
+    implementation(libs.coroutines.android)
+
+    // Core
+    implementation(libs.core.ktx)
+    implementation(libs.splashscreen)
+    implementation(libs.coil.compose)
+    implementation(libs.jwt.decode)
+
+    // Observability
+    implementation(libs.timber)
+}
