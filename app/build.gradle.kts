@@ -22,9 +22,9 @@ android {
         buildConfigField("String", "API_BASE_URL",
             "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app"}\"")
 
-        // Observability: set OTEL_ENDPOINT=http://<YOUR_MACHINE_IP>:4318 in local.properties
+        // Observability — OTLP HTTP base (Alloy); override in local.properties if needed
         buildConfigField("String", "OTEL_ENDPOINT",
-            "\"${project.findProperty("OTEL_ENDPOINT") ?: ""}\"")
+            "\"${project.findProperty("OTEL_ENDPOINT") ?: "https://ftd-alloy-production.up.railway.app"}\"")
         buildConfigField("String", "DEVICE_LABEL",
             "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")  
     }

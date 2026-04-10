@@ -7,9 +7,8 @@ sdk.dir=C\:\\Users\\<YourUser>\\AppData\\Local\\Android\\Sdk
 # Override API base URL (defaults to dev Railway URL if omitted)
 # API_BASE_URL=https://full-throttle-diag-app1-dev.up.railway.app
 
-# Observability — Grafana Alloy OTLP HTTP endpoint
-# Run `ipconfig` on your dev machine to find your local IP
-# OTEL_ENDPOINT=http://192.168.1.XXX:4318
+# Observability — defaults to Railway Alloy (see app/build.gradle.kts)
+# OTEL_ENDPOINT=https://ftd-alloy-production.up.railway.app
 
 # Label which physical device this APK is installed on
 # DEVICE_LABEL=tyler-phone
