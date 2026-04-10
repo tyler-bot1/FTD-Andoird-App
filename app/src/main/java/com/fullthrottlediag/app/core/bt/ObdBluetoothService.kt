@@ -33,8 +33,12 @@ class ObdBluetoothService @Inject constructor() {
     companion object {
         private const val TAG        = "ObdBt"
         private val SPP_UUID         = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        private const val POLL_DELAY = 250L   // ms between PID polls
-        private const val CMD_TIMEOUT = 2000L // ms
+        private const val POLL_DELAY = 250L   // ms between poll cycles
+        private const val CMD_TIMEOUT = 2000L // ms — Mode 01 PIDs
+        private const val DTC_TIMEOUT_MS = 6000L
+        /** Match web: frequent DTC reads early, then every 8th cycle to limit bus load */
+        private const val DTC_POLL_INITIAL_CYCLES = 3
+        private const val DTC_POLL_INTERVAL = 8
     }
 
     enum class BtState { Disconnected, Connecting, Connected, Error }
@@ -51,6 +55,11 @@ class ObdBluetoothService @Inject constructor() {
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
     private var pollJob: Job? = null
+
+    private var pollCycleCount = 0
+    private var lastStoredDtcs = emptyList<String>()
+    private var lastPendingDtcs = emptyList<String>()
+    private var lastPermanentDtcs = emptyList<String>()
 
     suspend fun connect(deviceAddress: String) = withContext(Dispatchers.IO) {
         if (_state.value == BtState.Connected || _state.value == BtState.Connecting) return@withContext
@@ -77,6 +86,11 @@ class ObdBluetoothService @Inject constructor() {
             outputStream = s.outputStream
             _state.value = BtState.Connected
             Timber.tag(TAG).i("BT connected to $address")
+
+            pollCycleCount = 0
+            lastStoredDtcs = emptyList()
+            lastPendingDtcs = emptyList()
+            lastPermanentDtcs = emptyList()
 
             initElm327()
             startPolling()
@@ -126,13 +140,36 @@ class ObdBluetoothService @Inject constructor() {
             val engineLoad   = sendCommand("0104")?.let { ObdProtocol.parseEngineLoad(it) }
             val fuelPressure = sendCommand("010B")?.let { ObdProtocol.parseFuelPressure(it) }
             val voltage      = sendCommand("0142")?.let { ObdProtocol.parseVoltage(it) }
-            val dtcs         = sendCommand(ObdProtocol.DTC_REQUEST)?.let { ObdProtocol.parseDtcs(it) } ?: emptyList()
+
+            pollCycleCount++
+            val readDtcs = pollCycleCount <= DTC_POLL_INITIAL_CYCLES || pollCycleCount % DTC_POLL_INTERVAL == 0
+            val stored: List<String>
+            val pending: List<String>
+            val permanent: List<String>
+            if (readDtcs) {
+                stored = sendCommand(ObdProtocol.DTC_REQUEST, DTC_TIMEOUT_MS)
+                    ?.let { ObdProtocol.parseDtcServiceResponse(it, "43") } ?: emptyList()
+                pending = sendCommand(ObdProtocol.DTC_PENDING_REQUEST, DTC_TIMEOUT_MS)
+                    ?.let { ObdProtocol.parseDtcServiceResponse(it, "47") } ?: emptyList()
+                permanent = sendCommand(ObdProtocol.DTC_PERMANENT_REQUEST, DTC_TIMEOUT_MS)
+                    ?.let { ObdProtocol.parseDtcServiceResponse(it, "4A") } ?: emptyList()
+                lastStoredDtcs = stored
+                lastPendingDtcs = pending
+                lastPermanentDtcs = permanent
+            } else {
+                stored = lastStoredDtcs
+                pending = lastPendingDtcs
+                permanent = lastPermanentDtcs
+            }
 
             ObdFrame(
                 rpm = rpm, speed = speed, coolantTemp = coolantTemp, intakeTemp = intakeTemp,
                 throttlePos = throttlePos, mafRate = mafRate, o2Voltage = o2Voltage,
                 fuelTrim = fuelTrim, engineLoad = engineLoad, fuelPressure = fuelPressure,
-                voltage = voltage, dtcCodes = dtcs,
+                voltage = voltage,
+                dtcCodes = stored,
+                pendingDtcCodes = pending,
+                permanentDtcCodes = permanent,
             )
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "OBD poll failed")
@@ -144,7 +181,7 @@ class ObdBluetoothService @Inject constructor() {
         }
     }
 
-    private fun sendCommand(command: String): String? {
+    private fun sendCommand(command: String, timeoutMs: Long = CMD_TIMEOUT): String? {
         return try {
             val out = outputStream ?: return null
             val inp = inputStream  ?: return null
@@ -153,7 +190,7 @@ class ObdBluetoothService @Inject constructor() {
 
             val buf = StringBuilder()
             val start = System.currentTimeMillis()
-            while (System.currentTimeMillis() - start < CMD_TIMEOUT) {
+            while (System.currentTimeMillis() - start < timeoutMs) {
                 if (inp.available() > 0) {
                     val b = inp.read()
                     if (b == '>'.code) break

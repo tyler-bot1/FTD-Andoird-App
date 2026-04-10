@@ -5,11 +5,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,7 +55,15 @@ fun LiveDataScreen(
             )
 
             if (frame != null) {
-                LiveDataGrid(frame = frame!!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    LiveDataGrid(frame = frame!!)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    FaultCodesPanel(frame = frame!!)
+                }
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -97,6 +109,54 @@ private fun ConnectionBar(
                 onClick  = onConnect,
                 enabled  = state != ObdBluetoothService.BtState.Connecting,
             ) { Text("Connect") }
+        }
+    }
+}
+
+@Composable
+private fun FaultCodesPanel(frame: ObdFrame) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                "Fault codes (generic OBD-II)",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            )
+            Text(
+                "Stored = Mode 03 · Pending = 07 · Permanent = 0A. ABS/SRS may not appear here.",
+                style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            DtcSubsection("Stored (03)", frame.dtcCodes)
+            Spacer(modifier = Modifier.height(6.dp))
+            DtcSubsection("Pending (07)", frame.pendingDtcCodes)
+            Spacer(modifier = Modifier.height(6.dp))
+            DtcSubsection("Permanent (0A)", frame.permanentDtcCodes)
+        }
+    }
+}
+
+@Composable
+private fun DtcSubsection(title: String, codes: List<String>) {
+    Column {
+        Text(title, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
+        if (codes.isEmpty()) {
+            Text(
+                "No codes returned",
+                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            )
+        } else {
+            codes.forEach { code ->
+                Text(
+                    code,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                    ),
+                )
+            }
         }
     }
 }

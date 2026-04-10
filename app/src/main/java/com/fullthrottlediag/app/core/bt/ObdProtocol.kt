@@ -32,8 +32,10 @@ object ObdProtocol {
         "0142",  // Control module voltage (battery)
     )
 
-    const val DTC_REQUEST   = "03"    // Mode 03: request stored DTCs
-    const val DTC_CLEAR     = "04"    // Mode 04: clear DTCs
+    const val DTC_REQUEST           = "03"   // Mode 03: stored DTCs → response 43
+    const val DTC_PENDING_REQUEST   = "07"   // Mode 07: pending DTCs → 47
+    const val DTC_PERMANENT_REQUEST = "0A"   // Mode 0A: permanent DTCs → 4A
+    const val DTC_CLEAR             = "04"   // Mode 04: clear DTCs
 
     // ── Response parsers ─────────────────────────────────────────────────────
 
@@ -111,38 +113,43 @@ object ObdProtocol {
     }
 
     /**
-     * Parse mode-03 DTC response.
-     * Returns list of codes like ["P0301", "C0035"] or empty list.
+     * SAE J2012 — two data bytes → one DTC string (e.g. P0300).
      */
-    fun parseDtcs(raw: String): List<String> {
+    private fun decodeObdDtcPair(byteA: Int, byteB: Int): String {
+        val typeBits = (byteA shr 6) and 0x03
+        val prefix = arrayOf("P", "C", "B", "U")[typeBits]
+        val digit1 = (byteA shr 4) and 0x03
+        val d2 = byteA and 0x0f
+        val d3 = (byteB shr 4) and 0x0f
+        val d4 = byteB and 0x0f
+        return "$prefix$digit1${d2.toString(16)}${d3.toString(16)}${d4.toString(16)}".uppercase()
+    }
+
+    /**
+     * Parse DTC response for service 03 / 07 / 0A (hex headers 43, 47, 4A after cleaning).
+     */
+    fun parseDtcServiceResponse(raw: String, serviceHeaderHex: String): List<String> {
         val c = clean(raw)
-        if (c == "4300" || c.startsWith("NODATA") || c.length < 6) return emptyList()
-        val dtcs = mutableListOf<String>()
+        if (c.startsWith("NODATA") || c.contains("UNABLETOCONNECT") || c.contains("CANERROR")) return emptyList()
+        val idx = c.indexOf(serviceHeaderHex)
+        if (idx < 0) return emptyList()
+        val hex = c.substring(idx + serviceHeaderHex.length)
+        if (hex.length < 4) return emptyList()
+        val out = mutableListOf<String>()
         try {
-            // Skip mode byte "43", then pairs
-            var i = 2
-            while (i + 3 < c.length) {
-                val a = c[i].digitToInt(16)
-                val b = c.substring(i + 1, i + 4).toInt(16)
-                if (a == 0 && b == 0) break
-                val prefix = when (a shr 2) {
-                    0    -> "P0"
-                    1    -> "P1"
-                    2    -> "P2"
-                    3    -> "P3"
-                    4    -> "C0"
-                    5    -> "C1"
-                    6    -> "B0"
-                    7    -> "B1"
-                    8    -> "U0"
-                    9    -> "U1"
-                    else -> "P0"
-                }
-                val suffix = String.format("%03X", (a and 0x03) * 256 + b)
-                dtcs.add("$prefix$suffix")
+            var i = 0
+            while (i + 3 < hex.length) {
+                val b1 = hex.substring(i, i + 2).toInt(16)
+                val b2 = hex.substring(i + 2, i + 4).toInt(16)
+                if (b1 == 0 && b2 == 0) break
+                out.add(decodeObdDtcPair(b1, b2))
                 i += 4
             }
-        } catch (_: Exception) {}
-        return dtcs
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return out.distinct()
     }
+
+    fun parseDtcs(raw: String): List<String> = parseDtcServiceResponse(raw, "43")
 }
