@@ -108,4 +108,6 @@ dependencies {
 
     // Observability
     implementation(libs.timber)
+
+    testImplementation(libs.junit)
 }

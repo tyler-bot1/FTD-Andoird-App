@@ -119,7 +119,24 @@ object FtdTelemetry {
             buffer.clear()
             list
         }
-        val json = buildOtlpJson(batch)
+        val meta = OtlpResourceMeta(
+            appVersion   = appVersion,
+            deviceId     = deviceId,
+            deviceModel  = deviceModel,
+            osVersion    = Build.VERSION.RELEASE,
+        )
+        val lines = batch.map {
+            OtlpLogLine(
+                timeNs       = it.timeNs,
+                severity     = it.severity,
+                severityText = it.severityText,
+                body         = it.body,
+                tag          = it.tag,
+                screen       = it.screen,
+                user         = it.user,
+            )
+        }
+        val json = OtlpJsonBuilder.build(meta, lines)
         try {
             val body    = json.toRequestBody("application/json".toMediaType())
             val request = Request.Builder().url(logsEndpoint).post(body).build()
@@ -128,39 +145,6 @@ object FtdTelemetry {
             // Never block or crash the app for telemetry failures
         }
     }
-
-    private fun buildOtlpJson(records: List<PendingLog>): String {
-        val resourceAttrs = buildString {
-            append("""{"key":"service.name","value":{"stringValue":"ftd-android"}},""")
-            append("""{"key":"service.version","value":{"stringValue":"${appVersion.esc()}"}},""")
-            append("""{"key":"device.id","value":{"stringValue":"${deviceId.esc()}"}},""")
-            append("""{"key":"device.model","value":{"stringValue":"${deviceModel.esc()}"}},""")
-            append("""{"key":"os.version","value":{"stringValue":"${Build.VERSION.RELEASE.esc()}"}}""")
-        }
-
-        val logRecords = records.joinToString(",") { r ->
-            buildString {
-                append("""{"timeUnixNano":"${r.timeNs}",""")
-                append(""""severityNumber":${r.severity},""")
-                append(""""severityText":"${r.severityText}",""")
-                append(""""body":{"stringValue":"${r.body.esc()}"},""")
-                append(""""attributes":[""")
-                append("""{"key":"tag","value":{"stringValue":"${r.tag.esc()}"}},""")
-                append("""{"key":"screen","value":{"stringValue":"${r.screen.esc()}"}},""")
-                append("""{"key":"user","value":{"stringValue":"${r.user.esc()}"}}""")
-                append("]}")
-            }
-        }
-
-        return """{"resourceLogs":[{"resource":{"attributes":[$resourceAttrs]},"scopeLogs":[{"scope":{"name":"ftd.android"},"logRecords":[$logRecords]}]}]}"""
-    }
-
-    private fun String.esc() = this
-        .replace("\\", "\\\\")
-        .replace("\"", "\\\"")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
 
     private fun severityText(severity: Int) = when (severity) {
         SEVERITY_DEBUG -> "DEBUG"
