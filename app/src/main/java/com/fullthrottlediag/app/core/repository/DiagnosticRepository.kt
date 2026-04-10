@@ -142,6 +142,39 @@ class DiagnosticRepository @Inject constructor(
         }
     }
 
+    suspend fun demoSeed(): FtdResult<Unit> {
+        return try {
+            val response = api.demoSeed()
+            if (response.isSuccessful) FtdResult.Success(Unit)
+            else FtdResult.Error("Demo seed failed: ${response.code()}")
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    suspend fun updateNotes(id: Int, notes: String): FtdResult<Unit> {
+        return try {
+            val response = api.addSessionNote(
+                id,
+                com.fullthrottlediag.app.core.api.AddSessionNoteRequest(content = notes.trim()),
+            )
+            if (response.isSuccessful) FtdResult.Success(Unit)
+            else FtdResult.Error("Failed to save notes: ${response.code()}")
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    suspend fun maintenanceScan(id: Int): FtdResult<com.fullthrottlediag.app.core.model.MaintenanceScanResult> {
+        return try {
+            val response = api.maintenanceScan(id)
+            if (response.isSuccessful) FtdResult.Success(response.body()!!)
+            else FtdResult.Error("Maintenance scan failed: ${response.code()}")
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
     // ── Mappers ───────────────────────────────────────────────────────────────
 
     private fun DiagnosticSession.toEntity() = SessionEntity(
