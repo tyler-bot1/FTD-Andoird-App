@@ -24,7 +24,9 @@ import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -142,6 +144,58 @@ fun DashboardScreen(
                 )
             }
 
+            if (activeSessions.isNotEmpty()) {
+                item {
+                    Card(
+                        onClick = { onSessionClick(activeSessions.first().id) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Column {
+                                    Text(
+                                        "Return to Active Session",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                    )
+                                    Text(
+                                        activeSessions.first().title,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     "ACTIONS",
@@ -177,19 +231,9 @@ fun DashboardScreen(
                             onClick = onNavigateToSessions,
                         ),
                         ActionTileSpec(
-                            label = "DTC Lookup",
+                            label = "DTC Scan",
                             icon = Icons.Filled.BugReport,
                             onClick = onNavigateToDtc,
-                        ),
-                    ),
-                )
-                Spacer(Modifier.height(8.dp))
-                ActionTileRow(
-                    tiles = listOf(
-                        ActionTileSpec(
-                            label = "Settings",
-                            icon = Icons.Filled.Settings,
-                            onClick = onNavigateToSettings,
                         ),
                     ),
                 )
@@ -222,6 +266,11 @@ fun DashboardScreen(
                             label = "Engine Tuning",
                             icon = Icons.Filled.Tune,
                             onClick = { comingSoonTitle = "Engine Tuning" },
+                        ),
+                        ActionTileSpec(
+                            label = "Oscilloscope",
+                            icon = Icons.AutoMirrored.Filled.ShowChart,
+                            onClick = { comingSoonTitle = "Oscilloscope" },
                         ),
                     ),
                 )

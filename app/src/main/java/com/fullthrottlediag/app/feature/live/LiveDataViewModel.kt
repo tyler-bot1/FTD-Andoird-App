@@ -69,7 +69,7 @@ class LiveDataViewModel @Inject constructor(
                 val history = (_frameHistory.value + frame).takeLast(100)
                 _frameHistory.value = history
 
-                val alerts = DiagnosticRuleEngine.evaluate(frame, history)
+                val (alerts, _) = DiagnosticRuleEngine.evaluate(frame, history)
                 val dismissed = _dismissedAlertIds.value
                 _activeAlerts.value = alerts.filter { it.id !in dismissed }
 

@@ -4,7 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.diagnostics.DataQualityFilter
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticRuleEngine
+import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
+import com.fullthrottlediag.app.core.diagnostics.EngineeredFeaturesCalculator
+import com.fullthrottlediag.app.core.diagnostics.OperatingStateClassifier
 import com.fullthrottlediag.app.core.model.PastRepair
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
 import com.fullthrottlediag.app.core.model.StructuredDiagnosis
@@ -28,6 +32,7 @@ class AiAnalysisViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val diagRepo: DiagnosticRepository,
     private val obdService: ObdBluetoothService,
+    private val workflowManager: DiagnosticWorkflowManager,
 ) : ViewModel() {
 
     private val sessionId: Int = savedStateHandle.get<Int>("sessionId")
@@ -168,9 +173,29 @@ class AiAnalysisViewModel @Inject constructor(
             ?: return base.copy(vehicleContext = vehicleContext)
 
         val recentFrames = obdService.frameFlow.replayCache
-        val alerts = DiagnosticRuleEngine.evaluate(frame, recentFrames)
+
+        val opStates = recentFrames.map { f ->
+            OperatingStateClassifier.classify(f, recentFrames, workflowManager.currentSessionStartMs)
+        }
+        val currentOpState = opStates.lastOrNull() ?: OperatingStateClassifier.UNKNOWN
+
+        val quality = DataQualityFilter.evaluate(frame, recentFrames)
+        val features = EngineeredFeaturesCalculator.compute(recentFrames, opStates)
+        val (alerts, facts) = DiagnosticRuleEngine.evaluate(frame, recentFrames, features, currentOpState)
 
         val trends = computeTrends(recentFrames)
+
+        val featureMap = buildMap {
+            features.totalTrimBank1?.let { put("totalTrimBank1", it) }
+            features.totalTrimBank2?.let { put("totalTrimBank2", it) }
+            features.trimDeltaIdleVsCruise?.let { put("trimDeltaIdleVsCruise", it) }
+            features.mafPerLiter?.let { put("mafPerLiter", it) }
+            features.coolantWarmupSlope?.let { put("coolantWarmupSlope", it) }
+            features.o2SwitchRatePerMin?.let { put("o2SwitchRatePerMin", it) }
+            features.voltageSagUnderLoad?.let { put("voltageSagUnderLoad", it) }
+            features.rpmStabilityIndex?.let { put("rpmStabilityIndex", it) }
+            features.loadAtWarmIdle?.let { put("loadAtWarmIdle", it) }
+        }
 
         return StreamAnalysisRequest(
             currentRpm = frame.rpm,
@@ -182,6 +207,14 @@ class AiAnalysisViewModel @Inject constructor(
             triggeredAlerts = alerts.map { "${it.title}: ${it.message}" },
             vehicleContext = vehicleContext,
             pastRepairs = pastRepairs,
+            diagnosticFacts = facts.map { it.statement },
+            engineeredFeatures = featureMap,
+            operatingStates = opStates.distinct(),
+            dataQualityScore = quality.score,
+            staleSensors = quality.staleSensors,
+            ltftBank1 = frame.ltftBank1,
+            stftBank2 = frame.stftBank2,
+            ltftBank2 = frame.ltftBank2,
         )
     }
 

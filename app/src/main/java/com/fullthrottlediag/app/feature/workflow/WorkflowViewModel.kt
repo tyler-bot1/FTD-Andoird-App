@@ -8,8 +8,11 @@ import com.fullthrottlediag.app.core.bt.toAddReadingRequest
 import com.fullthrottlediag.app.core.diagnostics.BaselineScanSnapshot
 import com.fullthrottlediag.app.core.diagnostics.DataQualityFilter
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticAlert
+import com.fullthrottlediag.app.core.diagnostics.DiagnosticFact
+import com.fullthrottlediag.app.core.diagnostics.DiagnosticFeatureSet
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticRuleEngine
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
+import com.fullthrottlediag.app.core.diagnostics.EngineeredFeaturesCalculator
 import com.fullthrottlediag.app.core.diagnostics.OperatingStateClassifier
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
@@ -57,6 +60,15 @@ class WorkflowViewModel @Inject constructor(
 
     private val _dataQuality = MutableStateFlow<DataQualityFilter.QualityResult?>(null)
     val dataQuality: StateFlow<DataQualityFilter.QualityResult?> = _dataQuality.asStateFlow()
+
+    private val _featureSet = MutableStateFlow<DiagnosticFeatureSet?>(null)
+    val featureSet: StateFlow<DiagnosticFeatureSet?> = _featureSet.asStateFlow()
+
+    private val _diagnosticFacts = MutableStateFlow<List<DiagnosticFact>>(emptyList())
+    val diagnosticFacts: StateFlow<List<DiagnosticFact>> = _diagnosticFacts.asStateFlow()
+
+    private val _operatingStateHistory = MutableStateFlow<List<String>>(emptyList())
+    val operatingStateHistory: StateFlow<List<String>> = _operatingStateHistory.asStateFlow()
 
     private var recordingJob: Job? = null
     private var lastPostAt = 0L
@@ -109,11 +121,20 @@ class WorkflowViewModel @Inject constructor(
                 )
                 _operatingState.value = opState
 
+                val opHistory = (_operatingStateHistory.value + opState).takeLast(100)
+                _operatingStateHistory.value = opHistory
+
                 val quality = DataQualityFilter.evaluate(frame, history)
                 _dataQuality.value = quality
 
-                val alerts = DiagnosticRuleEngine.evaluate(frame, history)
+                val features = EngineeredFeaturesCalculator.compute(history, opHistory)
+                _featureSet.value = features
+
+                val (alerts, facts) = DiagnosticRuleEngine.evaluate(
+                    frame, history, features, opState,
+                )
                 _activeAlerts.value = alerts
+                _diagnosticFacts.value = facts
 
                 val sessionId = workflowState.value.sessionId
                 if (sessionId != null) {

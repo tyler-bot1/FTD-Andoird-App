@@ -44,6 +44,6 @@ val bottomNavItems = listOf(
     BottomNavItem(Screen.Dashboard, Icons.Filled.Home,     "Home"),
     BottomNavItem(Screen.Sessions,  Icons.Filled.History,  "Sessions"),
     BottomNavItem(Screen.LiveData,  Icons.Filled.Analytics,"Live"),
-    BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"DTCs"),
+    BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"DTC Scan"),
     BottomNavItem(Screen.Settings,  Icons.Filled.Settings, "Settings"),
 )
