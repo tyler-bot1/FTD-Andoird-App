@@ -48,6 +48,8 @@ class ObdBluetoothService @Inject constructor(
         private const val INTER_PID_MS     = 150L  // pause between PID cmds (OBDLink etc. close socket if hammered)
         private const val CMD_TIMEOUT      = 3500L // ms per OBD/AT command read
         private const val CMD_TIMEOUT_ATZ  = 6000L // ATZ resets chip; first bytes can be slow
+        private const val CONNECT_TIMEOUT_MS  = 6_000L  // per RFCOMM candidate; close socket to interrupt blocking connect()
+        private const val OPEN_SOCKET_TIMEOUT_MS = 25_000L // hard deadline for all socket attempts combined
     }
 
     enum class BtState {
@@ -259,25 +261,42 @@ class ObdBluetoothService @Inject constructor(
      * Many cheap ELM327 clones bind on channel 2 or 3 and reject the standard SPP UUID entirely.
      * cancelDiscovery() is done once up-front; calling it inside the connect loop can
      * interfere with the RFCOMM channel negotiation on some Samsung BT stacks.
+     *
+     * Each candidate gets at most [CONNECT_TIMEOUT_MS] before its socket is closed and the
+     * next candidate is tried. An overall [OPEN_SOCKET_TIMEOUT_MS] deadline caps the total
+     * time so a stuck RFCOMM never causes an infinite "Opening Bluetooth link…" spin.
      */
     @SuppressLint("MissingPermission")
     private fun openConnectedSocket(adapter: BluetoothAdapter, device: BluetoothDevice): BluetoothSocket? {
         adapter.cancelDiscovery()
+        val deadline = System.currentTimeMillis() + OPEN_SOCKET_TIMEOUT_MS
         repeat(2) { attempt ->
             if (attempt == 1) {
+                if (System.currentTimeMillis() >= deadline) return null
                 Timber.tag(TAG).i("first pass failed, retrying after 1 s pause (addr=***${device.address.takeLast(5)})")
                 Thread.sleep(1000)
             }
             val candidates = buildSocketCandidates(device)
             for (s in candidates) {
-                try {
-                    s.connect()
+                if (System.currentTimeMillis() >= deadline) {
+                    Timber.tag(TAG).w("openConnectedSocket: overall deadline reached, aborting")
+                    try { s.close() } catch (_: Exception) {}
+                    return null
+                }
+                val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L)
+                val perSocketMs = minOf(CONNECT_TIMEOUT_MS, remainingMs)
+                var connected = false
+                val connectThread = Thread {
+                    try { s.connect(); connected = true } catch (_: IOException) {}
+                }
+                connectThread.start()
+                connectThread.join(perSocketMs)
+                if (connected) {
                     Timber.tag(TAG).i("socket connected via ${s.javaClass.simpleName} on attempt ${attempt + 1}")
                     return s
-                } catch (e: IOException) {
-                    Timber.tag(TAG).w("socket attempt ${attempt + 1} failed (${s.javaClass.simpleName}): ${e.message}")
-                    try { s.close() } catch (_: Exception) {}
                 }
+                Timber.tag(TAG).w("socket attempt ${attempt + 1} timed-out/failed (${s.javaClass.simpleName})")
+                try { s.close() } catch (_: Exception) {}
             }
         }
         return null
