@@ -121,6 +121,8 @@ class ObdBluetoothService @Inject constructor(
         }
         _state.value = BtState.Connecting
         _lastError.value = null
+        val addrSuffix = deviceAddress.takeLast(5)
+        Timber.tag(TAG).i("connect requested addr=***$addrSuffix")
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothRuntimePermissions()) {
                 userVisibleError(
@@ -202,6 +204,7 @@ class ObdBluetoothService @Inject constructor(
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
+        Timber.tag(TAG).i("disconnect requested (was ${_state.value})")
         pollJob?.cancel()
         closeStreams()
         _state.value = BtState.Disconnected
@@ -250,20 +253,30 @@ class ObdBluetoothService @Inject constructor(
         }
     }
 
-    /** Try standard SPP, insecure SPP, then reflected RFCOMM channel 1 (common for ELM327 + Samsung). */
+    /**
+     * Try every socket strategy in priority order, then retry once after a 1 s pause.
+     * Priority: secure SPP → insecure SPP → reflected channel 1 → reflected channels 2–4.
+     * Many cheap ELM327 clones bind on channel 2 or 3 and reject the standard SPP UUID entirely.
+     * cancelDiscovery() is done once up-front; calling it inside the connect loop can
+     * interfere with the RFCOMM channel negotiation on some Samsung BT stacks.
+     */
     @SuppressLint("MissingPermission")
     private fun openConnectedSocket(adapter: BluetoothAdapter, device: BluetoothDevice): BluetoothSocket? {
-        val candidates = buildSocketCandidates(device)
-        for (s in candidates) {
-            try {
-                adapter.cancelDiscovery()
-                s.connect()
-                return s
-            } catch (e: IOException) {
-                Timber.tag(TAG).w("socket connect failed (${s.javaClass.simpleName}): ${e.message}")
+        adapter.cancelDiscovery()
+        repeat(2) { attempt ->
+            if (attempt == 1) {
+                Timber.tag(TAG).i("first pass failed, retrying after 1 s pause (addr=***${device.address.takeLast(5)})")
+                Thread.sleep(1000)
+            }
+            val candidates = buildSocketCandidates(device)
+            for (s in candidates) {
                 try {
-                    s.close()
-                } catch (_: Exception) {
+                    s.connect()
+                    Timber.tag(TAG).i("socket connected via ${s.javaClass.simpleName} on attempt ${attempt + 1}")
+                    return s
+                } catch (e: IOException) {
+                    Timber.tag(TAG).w("socket attempt ${attempt + 1} failed (${s.javaClass.simpleName}): ${e.message}")
+                    try { s.close() } catch (_: Exception) {}
                 }
             }
         }
@@ -277,16 +290,20 @@ class ObdBluetoothService @Inject constructor(
         runCatching { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) }
             .onSuccess { add(it) }
             .onFailure { Timber.tag(TAG).d(it, "createInsecureRfcommSocketToServiceRecord") }
-        createReflectRfcommChannel1(device)?.let { add(it) }
+        // Reflected channel sweep: channels 1–4 cover the full range of common ELM327 clones
+        // (channel 1 is standard; some Vgate/iCar/cheap clones bind on 2, 3, or 4)
+        for (ch in 1..4) {
+            createReflectRfcommChannel(device, ch)?.let { add(it) }
+        }
     }
 
     @Suppress("DiscouragedPrivateApi")
-    private fun createReflectRfcommChannel1(device: BluetoothDevice): BluetoothSocket? =
+    private fun createReflectRfcommChannel(device: BluetoothDevice, channel: Int): BluetoothSocket? =
         try {
             val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-            m.invoke(device, 1) as BluetoothSocket
+            m.invoke(device, channel) as BluetoothSocket
         } catch (e: Exception) {
-            Timber.tag(TAG).d(e, "reflect createRfcommSocket(1)")
+            Timber.tag(TAG).d(e, "reflect createRfcommSocket($channel)")
             null
         }
 
@@ -332,9 +349,16 @@ class ObdBluetoothService @Inject constructor(
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = scope.launch {
+            var firstFrame = true
             while (_state.value == BtState.Connected) {
                 val frame = pollFrame()
-                if (frame != null) _frameFlow.emit(frame)
+                if (frame != null) {
+                    if (firstFrame) {
+                        firstFrame = false
+                        Timber.tag(TAG).i("first frame — rpm=${frame.rpm} speed=${frame.speed} dtcs=${frame.dtcCodes.size}")
+                    }
+                    _frameFlow.emit(frame)
+                }
                 delay(POLL_DELAY)
             }
         }
