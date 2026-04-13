@@ -20,6 +20,8 @@ data class OtlpLogLine(
     val tag: String,
     val screen: String,
     val user: String,
+    /** Extra OTLP log record attributes (e.g. AI usage tags). */
+    val attributes: Map<String, String> = emptyMap(),
 )
 
 object OtlpJsonBuilder {
@@ -44,6 +46,9 @@ object OtlpJsonBuilder {
                 append("""{"key":"tag","value":{"stringValue":"${r.tag.esc()}"}},""")
                 append("""{"key":"screen","value":{"stringValue":"${r.screen.esc()}"}},""")
                 append("""{"key":"user","value":{"stringValue":"${r.user.esc()}"}}""")
+                for ((k, v) in r.attributes.entries.sortedBy { it.key }) {
+                    append(""",{"key":"${k.esc()}","value":{"stringValue":"${v.esc()}"}}""")
+                }
                 append("]}")
             }
         }

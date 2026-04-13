@@ -10,4 +10,5 @@ data class DtcLookupResult(
     val severity: String? = null,    // "low" | "medium" | "high"
     val system: String? = null,       // "powertrain" | "body" | "chassis" | "network"
     val aiAnalysis: String? = null,
+    val usage: LlmTokenUsage? = null,
 )

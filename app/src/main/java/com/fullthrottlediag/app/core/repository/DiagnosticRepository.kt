@@ -9,9 +9,11 @@ import com.fullthrottlediag.app.core.db.entity.SessionEntity
 import com.fullthrottlediag.app.core.model.AddReadingRequest
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
+import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.OdbReading
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
 import com.fullthrottlediag.app.core.model.StreamToken
+import com.fullthrottlediag.app.core.telemetry.AiUsageTelemetry
 import com.fullthrottlediag.app.core.util.FtdResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +23,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -139,46 +146,99 @@ class DiagnosticRepository @Inject constructor(
      * Each emission is a text token; server ends with `data: [DONE]`.
      */
     fun streamAnalysis(sessionId: Int, request: StreamAnalysisRequest): Flow<String> = channelFlow {
+        val sessionRow = sessionDao.getById(sessionId)
         val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/analyze/stream"
         val bodyJson = json.encodeToString(StreamAnalysisRequest.serializer(), request)
+        val requestBodyChars = bodyJson.length
         val httpReq = Request.Builder()
             .url(url)
             .post(bodyJson.toRequestBody("application/json".toMediaType()))
             .header("Accept", "text/event-stream")
             .build()
-        withContext(Dispatchers.IO) {
-            okHttpClient.newCall(httpReq).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("Stream failed: HTTP ${response.code}")
-                }
-                val source = response.body?.source()
-                    ?: throw IOException("Empty response body")
-                while (!source.exhausted()) {
-                    val line = source.readUtf8Line() ?: break
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    if (data.isEmpty()) continue
-                    if (data == "[DONE]") break
-                    val token = runCatching { json.decodeFromString<StreamToken>(data).token }.getOrNull()
-                        ?: continue
-                    send(token)
+        val startMs = System.currentTimeMillis()
+        var httpStatus = 0
+        var outputChars = 0
+        var lastUsage: LlmTokenUsage? = null
+        try {
+            withContext(Dispatchers.IO) {
+                okHttpClient.newCall(httpReq).execute().use { response ->
+                    httpStatus = response.code
+                    if (!response.isSuccessful) {
+                        throw IOException("Stream failed: HTTP ${response.code}")
+                    }
+                    val source = response.body?.source()
+                        ?: throw IOException("Empty response body")
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isEmpty()) continue
+                        if (data == "[DONE]") break
+                        val payload = parseStreamSsePayload(data)
+                        payload.token?.let { t ->
+                            outputChars += t.length
+                            send(t)
+                        }
+                        if (payload.usage != null) lastUsage = payload.usage
+                    }
                 }
             }
+            val durationMs = System.currentTimeMillis() - startMs
+            AiUsageTelemetry.logAnalyzeStream(
+                sessionId, sessionRow, httpStatus, durationMs, requestBodyChars, outputChars, lastUsage, null,
+            )
+        } catch (e: Exception) {
+            val durationMs = System.currentTimeMillis() - startMs
+            val status = if (httpStatus == 0) -1 else httpStatus
+            AiUsageTelemetry.logAnalyzeStream(
+                sessionId, sessionRow, status, durationMs, requestBodyChars, outputChars, lastUsage, e.message,
+            )
+            throw e
         }
     }
 
+    private fun parseStreamSsePayload(data: String): StreamSsePayload {
+        return try {
+            val obj = json.parseToJsonElement(data).jsonObject
+            val token = obj["token"]?.jsonPrimitive?.contentOrNull
+            val usageEl = obj["usage"]
+            val usage = when {
+                usageEl == null || usageEl is JsonNull -> null
+                else -> json.decodeFromJsonElement(LlmTokenUsage.serializer(), usageEl)
+            }
+            StreamSsePayload(token, usage)
+        } catch (_: Exception) {
+            val legacy = runCatching { json.decodeFromString(StreamToken.serializer(), data).token }.getOrNull()
+            StreamSsePayload(legacy, null)
+        }
+    }
+
+    private data class StreamSsePayload(val token: String?, val usage: LlmTokenUsage?)
+
     suspend fun analyzeSession(id: Int): FtdResult<String> {
         Timber.tag("Diag").i("analyzeSession id=$id")
+        val startMs = System.currentTimeMillis()
+        val sessionRow = sessionDao.getById(id)
         return try {
             val response = api.analyzeSession(id)
+            val durationMs = System.currentTimeMillis() - startMs
+            val code = response.code()
             if (response.isSuccessful) {
+                val body = response.body()!!
+                AiUsageTelemetry.logAnalyzeBatch(
+                    id, sessionRow, code, durationMs, body.analysis.length, body.usage, null,
+                )
                 Timber.tag("Diag").i("analyzeSession complete id=$id")
-                FtdResult.Success(response.body()!!.analysis)
+                FtdResult.Success(body.analysis)
             } else {
+                val err = response.errorBody()?.string()?.take(300)
+                AiUsageTelemetry.logAnalyzeBatch(id, sessionRow, code, durationMs, 0, null, err)
                 Timber.tag("Diag").w("analyzeSession failed id=$id status=${response.code()}")
                 FtdResult.Error("Analysis failed: ${response.code()}")
             }
         } catch (e: Exception) {
+            val durationMs = System.currentTimeMillis() - startMs
+            AiUsageTelemetry.logAnalyzeBatch(id, sessionRow, 0, durationMs, 0, null, e.message)
             Timber.tag("Diag").e(e, "analyzeSession network error id=$id")
             FtdResult.Error(e.message ?: "Network error")
         }

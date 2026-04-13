@@ -3,6 +3,7 @@ package com.fullthrottlediag.app.core.api
 import com.fullthrottlediag.app.core.model.AddReadingRequest
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
+import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.model.OdbReading
 import com.fullthrottlediag.app.core.model.User
@@ -40,6 +41,7 @@ data class GoogleAuthRequest(val credential: String)
 data class AnalyzeResponse(
     val analysis: String,
     val sessionId: Int? = null,
+    val usage: LlmTokenUsage? = null,
 )
 
 @Serializable

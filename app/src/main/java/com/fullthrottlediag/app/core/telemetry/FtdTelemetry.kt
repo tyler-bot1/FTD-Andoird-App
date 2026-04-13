@@ -49,6 +49,15 @@ object FtdTelemetry {
     /** Updated by AuthRepository on login/logout. */
     @Volatile var currentUser: String = "anonymous"
 
+    /** Shop / org from the signed-in user (for AI usage attribution). */
+    @Volatile var currentShopId: String = ""
+
+    @Volatile var currentShopName: String = ""
+
+    /** Same value passed to [init] as device label (e.g. store tablet name from build config). */
+    @Volatile var deviceLabelForLogs: String = ""
+        private set
+
     private data class PendingLog(
         val timeNs:       Long,
         val severity:     Int,
@@ -57,6 +66,7 @@ object FtdTelemetry {
         val tag:          String,
         val screen:       String,
         val user:         String,
+        val attributes:   Map<String, String>,
     )
 
     private val buffer = ArrayDeque<PendingLog>()
@@ -78,6 +88,7 @@ object FtdTelemetry {
         deviceId         = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
         deviceModel      = "${Build.MANUFACTURER} ${Build.MODEL}"
         this.deviceLabel = deviceLabel
+        deviceLabelForLogs = deviceLabel
         this.appVersion  = appVersion
         enabled          = true
 
@@ -96,7 +107,13 @@ object FtdTelemetry {
         }
     }
 
-    fun log(severity: Int, tag: String, message: String, throwable: Throwable? = null) {
+    fun log(
+        severity: Int,
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        attributes: Map<String, String> = emptyMap(),
+    ) {
         if (!enabled) return
         val body = if (throwable != null) "$message\n${throwable.stackTraceToString()}" else message
         val record = PendingLog(
@@ -107,6 +124,7 @@ object FtdTelemetry {
             tag          = tag,
             screen       = currentScreen,
             user         = currentUser,
+            attributes   = attributes,
         )
         synchronized(lock) {
             buffer.addLast(record)
@@ -137,6 +155,7 @@ object FtdTelemetry {
                 tag          = it.tag,
                 screen       = it.screen,
                 user         = it.user,
+                attributes   = it.attributes,
             )
         }
         val json = OtlpJsonBuilder.build(meta, lines)

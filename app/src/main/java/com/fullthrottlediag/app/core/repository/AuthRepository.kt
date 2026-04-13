@@ -4,6 +4,7 @@ import com.fullthrottlediag.app.core.api.FtdApiService
 import com.fullthrottlediag.app.core.api.GoogleAuthRequest
 import com.fullthrottlediag.app.core.api.LoginRequest
 import com.fullthrottlediag.app.core.model.User
+import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.core.security.TokenStore
 import com.fullthrottlediag.app.core.util.FtdResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,7 @@ class AuthRepository @Inject constructor(
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
                 _currentUser.value = body.user
-                com.fullthrottlediag.app.core.telemetry.FtdTelemetry.currentUser = username
+                syncTelemetryUser(body.user)
                 Timber.tag("Auth").i("login success user=$username role=${body.user.role}")
                 FtdResult.Success(body.user)
             } else {
@@ -52,6 +53,7 @@ class AuthRepository @Inject constructor(
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
                 _currentUser.value = body.user
+                syncTelemetryUser(body.user)
                 FtdResult.Success(body.user)
             } else {
                 FtdResult.Error(parseError(response.errorBody()?.string()), response.code())
@@ -67,6 +69,7 @@ class AuthRepository @Inject constructor(
             if (response.isSuccessful) {
                 val user = response.body()!!
                 _currentUser.value = user
+                syncTelemetryUser(user)
                 FtdResult.Success(user)
             } else {
                 if (response.code() == 401) {
@@ -97,7 +100,19 @@ class AuthRepository @Inject constructor(
         Timber.tag("Auth").i("logout user=${_currentUser.value?.username ?: "unknown"}")
         tokenStore.clearToken()
         _currentUser.value = null
-        com.fullthrottlediag.app.core.telemetry.FtdTelemetry.currentUser = "anonymous"
+        syncTelemetryUser(null)
+    }
+
+    private fun syncTelemetryUser(user: User?) {
+        if (user == null) {
+            FtdTelemetry.currentUser = "anonymous"
+            FtdTelemetry.currentShopId = ""
+            FtdTelemetry.currentShopName = ""
+        } else {
+            FtdTelemetry.currentUser = user.username
+            FtdTelemetry.currentShopId = user.shopId?.toString().orEmpty()
+            FtdTelemetry.currentShopName = user.shopName.orEmpty()
+        }
     }
 
     private fun parseError(body: String?): String {
