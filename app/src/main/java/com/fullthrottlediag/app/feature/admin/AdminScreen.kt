@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +35,7 @@ fun AdminScreen(
     onBack: () -> Unit,
     viewModel: AdminViewModel = hiltViewModel(),
 ) {
+    TrackScreen("admin")
     val status    by viewModel.status.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
 

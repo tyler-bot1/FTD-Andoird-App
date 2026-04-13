@@ -38,6 +38,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ fun SessionsScreen(
     onNewSessionClick: () -> Unit,
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
+    TrackScreen("sessions")
     val sessions by viewModel.sessions.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val isLoading = uiState is SessionsUiState.Loading
