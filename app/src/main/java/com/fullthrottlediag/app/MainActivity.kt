@@ -47,11 +47,12 @@ private fun FtdApp() {
 
         val startDestination = if (isLoggedIn) Screen.Dashboard.route else Screen.Login.route
 
-        // Navigate to login when token is cleared mid-session
+        // Navigate to login when token is cleared mid-session (or on startup with expired token).
+        // current == null means NavHost just composed; null != Login.route → always navigate in that case.
         LaunchedEffect(isLoggedIn, authChecked) {
             if (authChecked && !isLoggedIn) {
                 val current = navController.currentBackStackEntry?.destination?.route
-                if (current != null && current != Screen.Login.route) {
+                if (current != Screen.Login.route) {
                     navController.navigate(Screen.Login.route) {
                         popUpTo(0) { inclusive = true }
                     }

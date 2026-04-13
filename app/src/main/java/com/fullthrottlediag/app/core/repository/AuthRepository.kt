@@ -84,12 +84,19 @@ class AuthRepository @Inject constructor(
                 Timber.tag("Auth").i("fetchMe success user=${user.username}")
                 FtdResult.Success(user)
             } else {
-                Timber.tag("Auth").w("fetchMe failed status=${response.code()}")
-                if (response.code() == 401) {
-                    Timber.tag("Auth").w("token expired / invalid — forcing logout")
+                val code = response.code()
+                val errBody = response.errorBody()?.string()
+                val reason = parseError(errBody)
+                Timber.tag("Auth").w("fetchMe failed status=$code reason=$reason")
+                if (code == 401 || code == 403) {
+                    // Token expired, invalidated, or account suspended.
+                    // OkHttp Authenticator has already tried refresh + called logout().
+                    // Calling logout() here is a safety net for cases where the Authenticator
+                    // was bypassed (e.g. the path is an auth path or refresher gave up early).
+                    Timber.tag("Auth").w("token no longer valid (code=$code reason=$reason) — ensuring logout")
                     logout()
                 }
-                FtdResult.Error(parseError(response.errorBody()?.string()), response.code())
+                FtdResult.Error(reason, code = code)
             }
         } catch (e: Exception) {
             Timber.tag("Auth").e(e, "fetchMe network error")

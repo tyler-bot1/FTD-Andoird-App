@@ -72,9 +72,10 @@ class DiagnosticRepository @Inject constructor(
                 Timber.tag("Diag").i("synced ${sessions.size} sessions")
                 FtdResult.Success(sessions)
             } else {
+                val code = response.code()
                 val errBody = response.errorBody()?.string()?.take(300)
-                Timber.tag("Diag").w("syncSessions failed status=${response.code()} body=$errBody")
-                FtdResult.Error("Failed to load sessions: ${response.code()}")
+                Timber.tag("Diag").w("syncSessions failed status=$code body=$errBody")
+                FtdResult.Error("Failed to load sessions: $code", code = code)
             }
         } catch (e: Exception) {
             Timber.tag("Diag").e(e, "syncSessions network error")
@@ -92,9 +93,10 @@ class DiagnosticRepository @Inject constructor(
                 Timber.tag("Diag").i("session created id=${session.id}")
                 FtdResult.Success(session)
             } else {
+                val code = response.code()
                 val errBody = response.errorBody()?.string()?.take(300)
-                Timber.tag("Diag").w("createSession failed status=${response.code()} body=$errBody")
-                FtdResult.Error("Failed to create session: ${response.code()}")
+                Timber.tag("Diag").w("createSession failed status=$code body=$errBody")
+                FtdResult.Error("Failed to create session: $code", code = code)
             }
         } catch (e: Exception) {
             Timber.tag("Diag").e(e, "createSession network error")
@@ -112,7 +114,8 @@ class DiagnosticRepository @Inject constructor(
                 readingDao.upsertAll(session.readings.map { it.toEntity() })
                 FtdResult.Success(session)
             } else {
-                FtdResult.Error("Failed to load session: ${response.code()}")
+                val code = response.code()
+                FtdResult.Error("Failed to load session: $code", code = code)
             }
         } catch (e: Exception) {
             // Return cached version on network failure
@@ -133,7 +136,8 @@ class DiagnosticRepository @Inject constructor(
                 sessionDao.delete(id)
                 FtdResult.Success(Unit)
             } else {
-                FtdResult.Error("Failed to delete session: ${response.code()}")
+                val code = response.code()
+                FtdResult.Error("Failed to delete session: $code", code = code)
             }
         } catch (e: Exception) {
             FtdResult.Error(e.message ?: "Network error")
@@ -148,7 +152,8 @@ class DiagnosticRepository @Inject constructor(
                 readingDao.upsert(reading.toEntity())
                 FtdResult.Success(reading)
             } else {
-                FtdResult.Error("Failed to add reading: ${response.code()}")
+                val code = response.code()
+                FtdResult.Error("Failed to add reading: $code", code = code)
             }
         } catch (e: Exception) {
             FtdResult.Error(e.message ?: "Network error")
@@ -316,8 +321,8 @@ class DiagnosticRepository @Inject constructor(
             } else {
                 val err = response.errorBody()?.string()?.take(300)
                 AiUsageTelemetry.logAnalyzeBatch(id, sessionRow, code, durationMs, 0, null, err)
-                Timber.tag("Diag").w("analyzeSession failed id=$id status=${response.code()}")
-                FtdResult.Error("Analysis failed: ${response.code()}")
+                Timber.tag("Diag").w("analyzeSession failed id=$id status=$code")
+                FtdResult.Error("Analysis failed: $code", code = code)
             }
         } catch (e: Exception) {
             val durationMs = System.currentTimeMillis() - startMs
@@ -335,7 +340,8 @@ class DiagnosticRepository @Inject constructor(
                 sessionDao.upsert(session.toEntity())
                 FtdResult.Success(session)
             } else {
-                FtdResult.Error("Failed to complete session: ${response.code()}")
+                val code = response.code()
+                FtdResult.Error("Failed to complete session: $code", code = code)
             }
         } catch (e: Exception) {
             FtdResult.Error(e.message ?: "Network error")
@@ -352,8 +358,9 @@ class DiagnosticRepository @Inject constructor(
                 Timber.tag("Diag").i("outcome submitted id=$id")
                 FtdResult.Success(session)
             } else {
-                Timber.tag("Diag").w("submitOutcome failed id=$id status=${response.code()}")
-                FtdResult.Error("Failed to save outcome: ${response.code()}")
+                val code = response.code()
+                Timber.tag("Diag").w("submitOutcome failed id=$id status=$code")
+                FtdResult.Error("Failed to save outcome: $code", code = code)
             }
         } catch (e: Exception) {
             Timber.tag("Diag").e(e, "submitOutcome network error id=$id")

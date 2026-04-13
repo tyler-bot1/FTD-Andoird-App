@@ -6,6 +6,9 @@ sealed class FtdResult<out T> {
     data object Loading : FtdResult<Nothing>()
 }
 
+/** Returns true when the HTTP response code was 401 or 403 (auth / session expired). */
+fun FtdResult.Error.isAuthError(): Boolean = code == 401 || code == 403
+
 inline fun <T> FtdResult<T>.onSuccess(block: (T) -> Unit): FtdResult<T> {
     if (this is FtdResult.Success) block(data)
     return this

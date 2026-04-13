@@ -7,6 +7,7 @@ import com.fullthrottlediag.app.core.model.User
 import com.fullthrottlediag.app.core.repository.AuthRepository
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,7 +39,10 @@ class DashboardViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             when (val r = diagRepo.syncSessions()) {
-                is FtdResult.Error -> _syncError.value = r.message
+                is FtdResult.Error -> {
+                    if (!r.isAuthError()) _syncError.value = r.message
+                    // auth errors: isLoggedIn StateFlow navigates to Login silently
+                }
                 else -> _syncError.value = null
             }
         }

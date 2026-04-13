@@ -11,6 +11,7 @@ import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
 import com.fullthrottlediag.app.core.repository.VinDecodeResult
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -103,8 +104,16 @@ class SessionsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = SessionsUiState.Loading
             when (val r = diagRepo.syncSessions()) {
-                is FtdResult.Error -> _uiState.value = SessionsUiState.Error(r.message)
-                else               -> _uiState.value = SessionsUiState.Idle
+                is FtdResult.Error -> {
+                    if (r.isAuthError()) {
+                        // Auth expired — OkHttp Authenticator already called logout().
+                        // isLoggedIn StateFlow will navigate to Login; do not flash an error.
+                        Timber.tag("Sessions").w("auth error on sessions load (${r.code}) — awaiting login redirect")
+                    } else {
+                        _uiState.value = SessionsUiState.Error(r.message)
+                    }
+                }
+                else -> _uiState.value = SessionsUiState.Idle
             }
         }
     }
@@ -121,7 +130,9 @@ class SessionsViewModel @Inject constructor(
                     if (!silentRefresh) _uiState.value = SessionsUiState.Idle
                 }
                 is FtdResult.Error -> {
-                    if (!silentRefresh) {
+                    if (r.isAuthError()) {
+                        Timber.tag("Sessions").w("auth error on loadSession id=$id (${r.code})")
+                    } else if (!silentRefresh) {
                         _selectedSession.value = null
                         _uiState.value = SessionsUiState.Error(r.message)
                     } else {
@@ -141,7 +152,13 @@ class SessionsViewModel @Inject constructor(
                     _uiState.value = SessionsUiState.Idle
                     onCreated(r.data.id)
                 }
-                is FtdResult.Error -> _uiState.value = SessionsUiState.Error(r.message)
+                is FtdResult.Error -> {
+                    if (r.isAuthError()) {
+                        Timber.tag("Sessions").w("auth error on createSession (${r.code})")
+                    } else {
+                        _uiState.value = SessionsUiState.Error(r.message)
+                    }
+                }
                 else -> {}
             }
         }
@@ -155,7 +172,7 @@ class SessionsViewModel @Inject constructor(
                     onFinished?.invoke(true)
                 }
                 is FtdResult.Error -> {
-                    _uiState.value = SessionsUiState.Error(r.message)
+                    if (!r.isAuthError()) _uiState.value = SessionsUiState.Error(r.message)
                     onFinished?.invoke(false)
                 }
                 else -> onFinished?.invoke(false)
@@ -169,7 +186,9 @@ class SessionsViewModel @Inject constructor(
             try {
                 when (val r = diagRepo.analyzeSession(id)) {
                     is FtdResult.Success -> loadSession(id, silentRefresh = true)
-                    is FtdResult.Error -> _uiState.value = SessionsUiState.Error(r.message)
+                    is FtdResult.Error -> {
+                        if (!r.isAuthError()) _uiState.value = SessionsUiState.Error(r.message)
+                    }
                     else -> {}
                 }
             } finally {
@@ -212,14 +231,16 @@ class SessionsViewModel @Inject constructor(
                         }
                         is FtdResult.Error -> {
                             _selectedSession.value = completeResult.data
-                            _uiState.value = SessionsUiState.Error(r.message)
+                            if (!r.isAuthError()) _uiState.value = SessionsUiState.Error(r.message)
                             onDone(false)
                         }
                         else -> onDone(false)
                     }
                 }
                 is FtdResult.Error -> {
-                    _uiState.value = SessionsUiState.Error(completeResult.message)
+                    if (!completeResult.isAuthError()) {
+                        _uiState.value = SessionsUiState.Error(completeResult.message)
+                    }
                     onDone(false)
                 }
                 else -> onDone(false)

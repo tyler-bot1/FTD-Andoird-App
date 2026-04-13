@@ -7,11 +7,13 @@ import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.repository.DtcRepository
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 @HiltViewModel
@@ -48,11 +50,18 @@ class DtcViewModel @Inject constructor(
     fun lookup() {
         val code = _query.value.trim()
         if (code.isBlank()) return
+        Timber.tag("DTC").i("lookup initiated code=$code")
         viewModelScope.launch {
             _result.value = DtcUiState.Loading
             when (val r = dtcRepo.lookup(code)) {
-                is FtdResult.Success -> _result.value = DtcUiState.Found(r.data)
-                is FtdResult.Error   -> _result.value = DtcUiState.Error(r.message)
+                is FtdResult.Success -> {
+                    Timber.tag("DTC").i("lookup result code=$code hasAi=${!r.data.aiAnalysis.isNullOrBlank()}")
+                    _result.value = DtcUiState.Found(r.data)
+                }
+                is FtdResult.Error -> {
+                    Timber.tag("DTC").w("lookup error code=${r.code} msg=${r.message}")
+                    if (!r.isAuthError()) _result.value = DtcUiState.Error(r.message)
+                }
                 else -> {}
             }
         }
