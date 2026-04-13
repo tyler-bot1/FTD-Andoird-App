@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
+import com.fullthrottlediag.app.ui.components.MockDataBanner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +106,13 @@ fun WorkflowScreen(
         },
     ) { innerPadding ->
     Surface(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-        AnimatedContent(targetState = state::class, label = "workflow") { _ ->
+        Column(modifier = Modifier.fillMaxSize()) {
+            MockDataBanner()
+            AnimatedContent(
+                targetState = state::class,
+                label = "workflow",
+                modifier = Modifier.weight(1f),
+            ) { _ ->
             when (val s = state) {
                 is WorkflowState.Idle -> IdleContent(
                     onConnect = { viewModel.connectAdapter() },
@@ -162,6 +169,7 @@ fun WorkflowScreen(
                     onCancel = { viewModel.returnToIdle() },
                 )
             }
+        }
         }
     }
     }

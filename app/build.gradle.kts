@@ -33,11 +33,14 @@ android {
         debug {
             isDebuggable = true
             applicationIdSuffix = ".debug"
+            // ── MOCK OBD ── set to false to use a real BT adapter in debug builds
+            buildConfigField("boolean", "MOCK_OBD", "true")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("boolean", "MOCK_OBD", "false")
         }
     }
 

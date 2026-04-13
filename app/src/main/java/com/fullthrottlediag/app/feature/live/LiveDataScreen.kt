@@ -49,12 +49,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.bt.ObdFrame
 import com.fullthrottlediag.app.core.diagnostics.AlertSeverity
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticAlert
 import com.fullthrottlediag.app.ui.components.ChartSeries
 import com.fullthrottlediag.app.ui.components.FtdLineChart
+import com.fullthrottlediag.app.ui.components.MockDataBanner
 import com.fullthrottlediag.app.ui.theme.FtdNumericStyle
 import timber.log.Timber
 
@@ -99,6 +101,12 @@ fun LiveDataScreen(
     }
 
     fun tryConnect() {
+        // In mock mode skip all BT permission checks — emulator has no BT hardware
+        if (MockObdConfig.enabled) {
+            permissionHint = null
+            viewModel.connect("")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (allApi31BtGranted()) {
                 permissionHint = null
@@ -121,6 +129,7 @@ fun LiveDataScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp),
         ) {
+            MockDataBanner()
             permissionHint?.let { hint ->
                 Text(
                     hint,

@@ -143,6 +143,24 @@ class ObdBluetoothService @Inject constructor(
         _state.value = BtState.Connecting
         _lastError.value = null
         connectStartMs = System.currentTimeMillis()
+
+        // ── MOCK MODE ─────────────────────────────────────────────────────────
+        if (MockObdConfig.enabled) {
+            Timber.tag(TAG).i("MOCK OBD MODE — skipping Bluetooth, emitting simulated frames")
+            MockObdFrameSource.reset()
+            delay(600) // brief pause so UI shows "Connecting…" state
+            _state.value = BtState.Handshaking
+            _connectedAdapterAddress.value = "MOCK"
+            _connectedAdapterName.value = "Mock OBD Adapter"
+            delay(400)
+            _dtcResult.value = DtcReadResult()
+            _state.value = BtState.Connected
+            _frameFlow.emit(ObdFrame(dtcCodes = emptyList()))
+            startMockPolling()
+            return@withContext
+        }
+        // ─────────────────────────────────────────────────────────────────────
+
         val addrSuffix = deviceAddress.takeLast(5)
         Timber.tag(TAG).i("connect requested addr=***$addrSuffix")
         try {
@@ -234,6 +252,7 @@ class ObdBluetoothService @Inject constructor(
      * Must be called after ELM init (state >= Handshaking). Returns null if unsupported.
      */
     fun readVin(): String? {
+        if (MockObdConfig.enabled) return "1HGBH41JXMN109186" // realistic mock VIN
         adapterLock.lock()
         try {
             return try {
@@ -257,6 +276,11 @@ class ObdBluetoothService @Inject constructor(
      * Returns a map of monitor name -> complete/incomplete.
      */
     fun readReadiness(): Map<String, Boolean> {
+        if (MockObdConfig.enabled) return mapOf(
+            "Misfire" to true, "Fuel System" to true, "Components" to true,
+            "Catalyst" to true, "Evap System" to false, "Oxygen Sensor" to true,
+            "O2 Sensor Heater" to true, "EGR System" to false,
+        )
         adapterLock.lock()
         try {
             return try {
@@ -283,6 +307,7 @@ class ObdBluetoothService @Inject constructor(
         _connectedAdapterName.value = null
         noDataCounts.clear()
         sweepCount = 0
+        if (MockObdConfig.enabled) MockObdFrameSource.reset()
     }
 
     private fun hasBluetoothRuntimePermissions(): Boolean {
@@ -442,6 +467,22 @@ class ObdBluetoothService @Inject constructor(
     }
 
     private var connectStartMs: Long = 0L
+
+    private fun startMockPolling() {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            var firstFrame = true
+            while (_state.value == BtState.Connected) {
+                val frame = MockObdFrameSource.nextFrame()
+                if (firstFrame) {
+                    firstFrame = false
+                    Timber.tag(TAG).i("MOCK first frame — rpm=${frame.rpm} coolant=${frame.coolantTemp}")
+                }
+                _frameFlow.emit(frame)
+                delay(800L)
+            }
+        }
+    }
 
     private fun startPolling() {
         pollJob?.cancel()
