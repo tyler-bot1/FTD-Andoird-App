@@ -22,6 +22,7 @@ import com.fullthrottlediag.app.feature.sessions.SessionsScreen
 import com.fullthrottlediag.app.feature.settings.SettingsScreen
 import com.fullthrottlediag.app.feature.ai.AiAnalysisScreen
 import com.fullthrottlediag.app.feature.deepdive.DeepDiveScreen
+import com.fullthrottlediag.app.feature.workflow.WorkflowScreen
 
 @Composable
 fun FtdNavGraph(
@@ -60,6 +61,7 @@ fun FtdNavGraph(
                         navController.navigate(Screen.Sessions.route)
                     }
                 },
+                onNavigateToWorkflow = { navController.navigate(Screen.Workflow.route) },
                 viewModel = dashboardViewModel,
             )
         }
@@ -101,6 +103,13 @@ fun FtdNavGraph(
                 onDeepDive = { navController.navigate(Screen.DeepDive.withId(sessionId)) },
                 onAiAnalyze = { navController.navigate(Screen.AiAnalysis.withId(sessionId)) },
                 onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
+            )
+        }
+
+        composable(Screen.Workflow.route) {
+            WorkflowScreen(
+                onNavigateToSession = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
+                onNavigateToAiAnalysis = { id -> navController.navigate(Screen.AiAnalysis.withId(id)) },
             )
         }
 

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
@@ -41,6 +42,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,8 +70,10 @@ fun DashboardScreen(
     onNavigateToAdmin: () -> Unit,
     onSessionClick: (Int) -> Unit,
     onDeepDiveTool: () -> Unit,
+    onNavigateToWorkflow: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
+    TrackScreen("dashboard")
     val user by viewModel.currentUser.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
     val activeSessions = remember(sessions) { sessions.filter { it.status != "complete" } }
@@ -147,9 +151,14 @@ fun DashboardScreen(
                 ActionTileRow(
                     tiles = listOf(
                         ActionTileSpec(
+                            label = "Diagnose",
+                            icon = Icons.Filled.Cable,
+                            highlight = true,
+                            onClick = onNavigateToWorkflow,
+                        ),
+                        ActionTileSpec(
                             label = "New Session",
                             icon = Icons.Filled.AddCircle,
-                            highlight = true,
                             onClick = onNavigateToNewSession,
                         ),
                         ActionTileSpec(

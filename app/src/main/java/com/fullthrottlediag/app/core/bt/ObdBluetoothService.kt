@@ -75,6 +75,14 @@ class ObdBluetoothService @Inject constructor(
     private val _dtcResult = MutableStateFlow(DtcReadResult())
     val dtcResult: StateFlow<DtcReadResult> = _dtcResult.asStateFlow()
 
+    /** Address of the currently connected adapter (set on successful connect). */
+    private val _connectedAdapterAddress = MutableStateFlow<String?>(null)
+    val connectedAdapterAddress: StateFlow<String?> = _connectedAdapterAddress.asStateFlow()
+
+    /** Name of the currently connected adapter. */
+    private val _connectedAdapterName = MutableStateFlow<String?>(null)
+    val connectedAdapterName: StateFlow<String?> = _connectedAdapterName.asStateFlow()
+
     private var socket: BluetoothSocket? = null
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
@@ -175,6 +183,8 @@ class ObdBluetoothService @Inject constructor(
             inputStream  = s.inputStream
             outputStream = s.outputStream
             _state.value = BtState.Handshaking
+            _connectedAdapterAddress.value = address
+            _connectedAdapterName.value = device.name
             Timber.tag(TAG).i("BT link up, handshaking ELM — $address (${device.name ?: "unknown name"})")
 
             initElm327()
@@ -205,6 +215,39 @@ class ObdBluetoothService @Inject constructor(
         }
     }
 
+    /**
+     * Read VIN from the vehicle ECU via Mode 09 PID 02.
+     * Must be called after ELM init (state >= Handshaking). Returns null if unsupported.
+     */
+    fun readVin(): String? {
+        return try {
+            val raw = sendCommand(ObdProtocol.VIN_REQUEST, timeoutMs = 5000, abortLinkOnIo = false) ?: return null
+            Timber.tag(TAG).d("VIN raw: '$raw'")
+            val vin = ObdProtocol.parseVin(raw)
+            if (vin != null) Timber.tag(TAG).i("VIN decoded from OBD: $vin")
+            else Timber.tag(TAG).i("VIN read returned no valid 17-char VIN")
+            vin
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "VIN read failed")
+            null
+        }
+    }
+
+    /**
+     * Read readiness monitors from Mode 01 PID 01.
+     * Returns a map of monitor name -> complete/incomplete.
+     */
+    fun readReadiness(): Map<String, Boolean> {
+        return try {
+            val raw = sendCommand(ObdProtocol.READINESS_REQUEST, abortLinkOnIo = false) ?: return emptyMap()
+            Timber.tag(TAG).d("Readiness raw: '$raw'")
+            ObdProtocol.parseReadiness(raw)
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Readiness read failed")
+            emptyMap()
+        }
+    }
+
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         Timber.tag(TAG).i("disconnect requested (was ${_state.value})")
         pollJob?.cancel()
@@ -212,6 +255,8 @@ class ObdBluetoothService @Inject constructor(
         _state.value = BtState.Disconnected
         _lastError.value = null
         _dtcResult.value = DtcReadResult()
+        _connectedAdapterAddress.value = null
+        _connectedAdapterName.value = null
     }
 
     private fun hasBluetoothRuntimePermissions(): Boolean {

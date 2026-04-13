@@ -1,0 +1,317 @@
+package com.fullthrottlediag.app.core.diagnostics
+
+import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.bt.ObdBluetoothService.BtState
+import com.fullthrottlediag.app.core.model.CreateSessionRequest
+import com.fullthrottlediag.app.core.repository.DiagnosticRepository
+import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
+import com.fullthrottlediag.app.core.util.FtdResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Central state machine that coordinates the diagnostic workflow from adapter
+ * connect through session close. Observes [ObdBluetoothService] state and
+ * drives automatic transitions matching real technician behavior.
+ */
+@Singleton
+class DiagnosticWorkflowManager @Inject constructor(
+    private val obdService: ObdBluetoothService,
+    private val diagRepo: DiagnosticRepository,
+    private val vinRepo: NhtsaVinRepository,
+) {
+    companion object {
+        private const val TAG = "Workflow"
+        private const val RECONNECT_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val RECONNECT_RETRY_INTERVAL_MS = 5_000L
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow<WorkflowState>(WorkflowState.Idle)
+    val state: StateFlow<WorkflowState> = _state.asStateFlow()
+
+    private val _baselineScan = MutableStateFlow<BaselineScanSnapshot?>(null)
+    val baselineScan: StateFlow<BaselineScanSnapshot?> = _baselineScan.asStateFlow()
+
+    private var lastAdapterAddress: String? = null
+    private var lastVin: String? = null
+    private var sessionStartMs: Long = 0L
+    private var reconnectJob: Job? = null
+    private var btObserverJob: Job? = null
+    private var readingCount = 0
+
+    init {
+        observeBtState()
+    }
+
+    private fun observeBtState() {
+        btObserverJob?.cancel()
+        btObserverJob = scope.launch {
+            obdService.state.collect { btState ->
+                onBtStateChanged(btState)
+            }
+        }
+    }
+
+    private fun onBtStateChanged(btState: BtState) {
+        val current = _state.value
+        Timber.tag(TAG).d("BT state=$btState, workflow state=${current::class.simpleName}")
+
+        when (btState) {
+            BtState.Connecting -> {
+                if (current is WorkflowState.Idle || current is WorkflowState.ConnectionError) {
+                    val addr = obdService.connectedAdapterAddress.value ?: ""
+                    val name = obdService.connectedAdapterName.value ?: "OBD Adapter"
+                    _state.value = WorkflowState.AdapterDetected(name, addr)
+                }
+            }
+            BtState.Handshaking -> {
+                val addr = obdService.connectedAdapterAddress.value ?: ""
+                if (current is WorkflowState.AdapterDetected || current is WorkflowState.Idle) {
+                    _state.value = WorkflowState.VehiclePowerDetected(addr, null)
+                }
+            }
+            BtState.Connected -> {
+                reconnectJob?.cancel()
+                when (current) {
+                    is WorkflowState.VehiclePowerDetected,
+                    is WorkflowState.AdapterDetected,
+                    is WorkflowState.Idle -> {
+                        scope.launch { identifyVehicle() }
+                    }
+                    is WorkflowState.Reconnecting, is WorkflowState.Paused -> {
+                        scope.launch { resumeSession() }
+                    }
+                    else -> { /* already in an active workflow state */ }
+                }
+            }
+            BtState.Error, BtState.Disconnected -> {
+                when (current) {
+                    is WorkflowState.LiveDataActive,
+                    is WorkflowState.AiAnalysisRunning,
+                    is WorkflowState.InitialScanRunning -> {
+                        val sid = current.sessionId ?: return
+                        _state.value = WorkflowState.Paused(sid, PauseReason.BT_LOST)
+                        lastAdapterAddress?.let { startReconnectLoop(sid) }
+                    }
+                    is WorkflowState.VehiclePowerDetected,
+                    is WorkflowState.AdapterDetected -> {
+                        val msg = obdService.lastError.value ?: "Connection failed"
+                        _state.value = WorkflowState.ConnectionError(msg)
+                    }
+                    else -> { /* Idle or already handled */ }
+                }
+            }
+        }
+    }
+
+    private suspend fun identifyVehicle() {
+        val addr = obdService.connectedAdapterAddress.value ?: ""
+        lastAdapterAddress = addr
+        Timber.tag(TAG).i("Attempting VIN read via OBD...")
+        val vin = obdService.readVin()
+
+        if (vin != null) {
+            lastVin = vin
+            val decoded = vinRepo.decodeVin(vin)
+            if (decoded is FtdResult.Success && decoded.data.make != null) {
+                val d = decoded.data
+                _state.value = WorkflowState.VehicleIdentified(
+                    vin = vin,
+                    make = d.make,
+                    model = d.model ?: "Unknown",
+                    year = d.modelYear?.toIntOrNull() ?: 0,
+                    adapterAddress = addr,
+                )
+                Timber.tag(TAG).i("Vehicle identified: ${d.modelYear} ${d.make} ${d.model}")
+                autoCreateSession()
+            } else {
+                _state.value = WorkflowState.VehicleIdentified(
+                    vin = vin, make = "Unknown", model = "Unknown", year = 0,
+                    adapterAddress = addr,
+                )
+                Timber.tag(TAG).i("VIN read but NHTSA decode incomplete, prompting manual selection")
+            }
+        } else {
+            Timber.tag(TAG).i("VIN not available via OBD, prompting manual selection")
+            _state.value = WorkflowState.ManualVehicleSelection(addr)
+        }
+    }
+
+    /**
+     * Called from UI when tech manually selects vehicle info (VIN read failed).
+     */
+    fun confirmVehicle(make: String, model: String, year: Int, vin: String?) {
+        val addr = lastAdapterAddress ?: ""
+        lastVin = vin
+        _state.value = WorkflowState.VehicleIdentified(vin, make, model, year, addr)
+        scope.launch { autoCreateSession() }
+    }
+
+    private suspend fun autoCreateSession() {
+        val identified = _state.value as? WorkflowState.VehicleIdentified ?: return
+        Timber.tag(TAG).i("Auto-creating session for ${identified.year} ${identified.make} ${identified.model}")
+        val request = CreateSessionRequest(
+            title = "${identified.year} ${identified.make} ${identified.model}",
+            vehicleMake = identified.make,
+            vehicleModel = identified.model,
+            vehicleYear = identified.year,
+            vehicleVin = identified.vin,
+        )
+        when (val result = diagRepo.createSession(request)) {
+            is FtdResult.Success -> {
+                val sessionId = result.data.id
+                sessionStartMs = System.currentTimeMillis()
+                readingCount = 0
+                _state.value = WorkflowState.SessionCreated(sessionId, identified.vin)
+                Timber.tag(TAG).i("Session auto-created id=$sessionId")
+                runInitialScan(sessionId)
+            }
+            is FtdResult.Error -> {
+                Timber.tag(TAG).w("Auto-create session failed: ${result.message}")
+                _state.value = WorkflowState.ConnectionError(
+                    "Session creation failed: ${result.message}", recoverable = true,
+                )
+            }
+            else -> {}
+        }
+    }
+
+    private suspend fun runInitialScan(sessionId: Int) {
+        _state.value = WorkflowState.InitialScanRunning(sessionId)
+        Timber.tag(TAG).i("Running initial health scan for session=$sessionId")
+
+        var progress = ScanProgress()
+
+        progress = progress.copy(dtcsRead = true)
+        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
+
+        val readiness = obdService.readReadiness()
+        progress = progress.copy(readinessRead = true)
+        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
+
+        val dtcResult = obdService.dtcResult.value
+        val baselineVoltage = obdService.frameFlow.replayCache.lastOrNull()?.voltage
+
+        progress = progress.copy(
+            freezeFrameRead = true,
+            baselineVoltageRead = true,
+            pidScanRead = true,
+        )
+        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
+
+        _baselineScan.value = BaselineScanSnapshot(
+            dtcStored = dtcResult.stored,
+            dtcPending = dtcResult.pending,
+            dtcPermanent = dtcResult.permanent,
+            readinessMonitors = readiness,
+            baselineVoltage = baselineVoltage,
+        )
+
+        Timber.tag(TAG).i(
+            "Initial scan complete: dtcs=${dtcResult.all.size} monitors=${readiness.size} voltage=$baselineVoltage"
+        )
+        _state.value = WorkflowState.LiveDataActive(sessionId)
+    }
+
+    fun onReadingPosted() {
+        readingCount++
+        val current = _state.value
+        if (current is WorkflowState.LiveDataActive) {
+            _state.value = current.copy(readingCount = readingCount)
+        }
+    }
+
+    fun notifyAiAnalysisStarted() {
+        val current = _state.value
+        val sid = current.sessionId ?: return
+        if (current is WorkflowState.LiveDataActive || current is WorkflowState.AiAnalysisRunning) {
+            _state.value = WorkflowState.AiAnalysisRunning(sid, readingCount)
+        }
+    }
+
+    fun notifyAiAnalysisComplete() {
+        val current = _state.value
+        val sid = current.sessionId ?: return
+        if (current is WorkflowState.AiAnalysisRunning) {
+            _state.value = WorkflowState.LiveDataActive(sid, readingCount)
+        }
+    }
+
+    fun endSession() {
+        val sid = _state.value.sessionId ?: return
+        reconnectJob?.cancel()
+        _state.value = WorkflowState.SessionReview(sid)
+        Timber.tag(TAG).i("Session $sid moved to review")
+    }
+
+    fun closeSession() {
+        val sid = _state.value.sessionId ?: return
+        scope.launch {
+            diagRepo.completeSession(sid)
+            _state.value = WorkflowState.SessionClosed(sid)
+            Timber.tag(TAG).i("Session $sid closed")
+        }
+    }
+
+    fun returnToIdle() {
+        reconnectJob?.cancel()
+        readingCount = 0
+        sessionStartMs = 0L
+        lastVin = null
+        _baselineScan.value = null
+        _state.value = WorkflowState.Idle
+    }
+
+    fun retryConnection() {
+        val current = _state.value
+        if (current is WorkflowState.ConnectionError || current is WorkflowState.Idle) {
+            _state.value = WorkflowState.Idle
+        }
+    }
+
+    val currentSessionStartMs: Long get() = sessionStartMs
+
+    private fun startReconnectLoop(sessionId: Int) {
+        reconnectJob?.cancel()
+        val pausedAt = System.currentTimeMillis()
+        reconnectJob = scope.launch {
+            var attempt = 0
+            while (true) {
+                if (System.currentTimeMillis() - pausedAt > RECONNECT_TIMEOUT_MS) {
+                    Timber.tag(TAG).i("Reconnect timeout, moving session $sessionId to review")
+                    _state.value = WorkflowState.SessionReview(sessionId)
+                    return@launch
+                }
+                attempt++
+                _state.value = WorkflowState.Reconnecting(sessionId, attempt)
+                Timber.tag(TAG).i("Reconnect attempt $attempt for session $sessionId")
+                lastAdapterAddress?.let { addr -> obdService.connect(addr) }
+                delay(RECONNECT_RETRY_INTERVAL_MS)
+                if (obdService.state.value == BtState.Connected) return@launch
+            }
+        }
+    }
+
+    private suspend fun resumeSession() {
+        val current = _state.value
+        val sid = when (current) {
+            is WorkflowState.Paused -> current.sid
+            is WorkflowState.Reconnecting -> current.sid
+            else -> return
+        }
+        Timber.tag(TAG).i("Resuming session $sid after reconnect")
+        _state.value = WorkflowState.LiveDataActive(sid, readingCount)
+    }
+}
