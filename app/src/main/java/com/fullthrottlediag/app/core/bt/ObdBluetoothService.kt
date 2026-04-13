@@ -29,6 +29,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -87,6 +88,10 @@ class ObdBluetoothService @Inject constructor(
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
     private var pollJob: Job? = null
+
+    /** Serializes all ELM327 command sequences so concurrent callers (poll loop,
+     *  VIN read, readiness read) never interleave on the serial stream. */
+    private val adapterLock = ReentrantLock()
 
     private val transportFailLock = Any()
 
@@ -220,16 +225,21 @@ class ObdBluetoothService @Inject constructor(
      * Must be called after ELM init (state >= Handshaking). Returns null if unsupported.
      */
     fun readVin(): String? {
-        return try {
-            val raw = sendCommand(ObdProtocol.VIN_REQUEST, timeoutMs = 5000, abortLinkOnIo = false) ?: return null
-            Timber.tag(TAG).d("VIN raw: '$raw'")
-            val vin = ObdProtocol.parseVin(raw)
-            if (vin != null) Timber.tag(TAG).i("VIN decoded from OBD: $vin")
-            else Timber.tag(TAG).i("VIN read returned no valid 17-char VIN")
-            vin
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "VIN read failed")
-            null
+        adapterLock.lock()
+        try {
+            return try {
+                val raw = sendCommand(ObdProtocol.VIN_REQUEST, timeoutMs = 5000, abortLinkOnIo = false) ?: return null
+                Timber.tag(TAG).d("VIN raw: '$raw'")
+                val vin = ObdProtocol.parseVin(raw)
+                if (vin != null) Timber.tag(TAG).i("VIN decoded from OBD: $vin")
+                else Timber.tag(TAG).i("VIN read returned no valid 17-char VIN")
+                vin
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "VIN read failed")
+                null
+            }
+        } finally {
+            adapterLock.unlock()
         }
     }
 
@@ -238,13 +248,18 @@ class ObdBluetoothService @Inject constructor(
      * Returns a map of monitor name -> complete/incomplete.
      */
     fun readReadiness(): Map<String, Boolean> {
-        return try {
-            val raw = sendCommand(ObdProtocol.READINESS_REQUEST, abortLinkOnIo = false) ?: return emptyMap()
-            Timber.tag(TAG).d("Readiness raw: '$raw'")
-            ObdProtocol.parseReadiness(raw)
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "Readiness read failed")
-            emptyMap()
+        adapterLock.lock()
+        try {
+            return try {
+                val raw = sendCommand(ObdProtocol.READINESS_REQUEST, abortLinkOnIo = false) ?: return emptyMap()
+                Timber.tag(TAG).d("Readiness raw: '$raw'")
+                ObdProtocol.parseReadiness(raw)
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "Readiness read failed")
+                emptyMap()
+            }
+        } finally {
+            adapterLock.unlock()
         }
     }
 
@@ -377,27 +392,32 @@ class ObdBluetoothService @Inject constructor(
      * concurrent adapter access. Raw responses are logged for diagnostics.
      */
     private fun fetchDtcs() {
-        fun readMode(mode: String, label: String): List<String> {
-            return try {
-                val raw = sendCommand(mode, abortLinkOnIo = false) ?: ""
-                Timber.tag(TAG).d("DTC $label raw: '$raw'")
-                val codes = ObdProtocol.parseDtcs(raw)
-                if (codes.isNotEmpty()) Timber.tag(TAG).i("DTC $label codes: $codes")
-                codes
-            } catch (e: Exception) {
-                Timber.tag(TAG).w(e, "DTC $label read failed")
-                emptyList()
+        adapterLock.lock()
+        try {
+            fun readMode(mode: String, label: String): List<String> {
+                return try {
+                    val raw = sendCommand(mode, abortLinkOnIo = false) ?: ""
+                    Timber.tag(TAG).d("DTC $label raw: '$raw'")
+                    val codes = ObdProtocol.parseDtcs(raw)
+                    if (codes.isNotEmpty()) Timber.tag(TAG).i("DTC $label codes: $codes")
+                    codes
+                } catch (e: Exception) {
+                    Timber.tag(TAG).w(e, "DTC $label read failed")
+                    emptyList()
+                }
             }
+
+            val stored    = readMode(ObdProtocol.DTC_REQUEST,   "stored(03)")
+            val pending   = readMode(ObdProtocol.DTC_PENDING,   "pending(07)")
+            val permanent = readMode(ObdProtocol.DTC_PERMANENT, "permanent(0A)")
+
+            _dtcResult.value = DtcReadResult(stored, pending, permanent)
+            Timber.tag(TAG).i(
+                "DTC scan complete — stored=${stored.size} pending=${pending.size} permanent=${permanent.size} all=${_dtcResult.value.all}"
+            )
+        } finally {
+            adapterLock.unlock()
         }
-
-        val stored    = readMode(ObdProtocol.DTC_REQUEST,   "stored(03)")
-        val pending   = readMode(ObdProtocol.DTC_PENDING,   "pending(07)")
-        val permanent = readMode(ObdProtocol.DTC_PERMANENT, "permanent(0A)")
-
-        _dtcResult.value = DtcReadResult(stored, pending, permanent)
-        Timber.tag(TAG).i(
-            "DTC scan complete — stored=${stored.size} pending=${pending.size} permanent=${permanent.size} all=${_dtcResult.value.all}"
-        )
     }
 
     private fun initElm327() {
@@ -429,6 +449,8 @@ class ObdBluetoothService @Inject constructor(
     }
 
     private fun pollFrame(): ObdFrame? {
+        adapterLock.lock()
+        try {
         return try {
             if (_state.value != BtState.Connected) return null
 
@@ -481,6 +503,9 @@ class ObdBluetoothService @Inject constructor(
                 closeStreams()
             }
             null
+        }
+        } finally {
+            adapterLock.unlock()
         }
     }
 
