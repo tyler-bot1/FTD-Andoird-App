@@ -73,6 +73,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
@@ -270,6 +273,12 @@ fun SessionDetailScreen(
                                     if (!s.vehicleVin.isNullOrBlank()) {
                                         Text("VIN: ${s.vehicleVin}", style = MaterialTheme.typography.bodySmall)
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    SessionTimingRow(
+                                        createdAt = s.createdAt,
+                                        completedAt = s.completedAt,
+                                        status = s.status,
+                                    )
                                     if (!s.customerConcern.isNullOrBlank()) {
                                         Spacer(Modifier.height(8.dp))
                                         Text("Concern:", style = MaterialTheme.typography.labelSmall)
@@ -637,6 +646,59 @@ private fun ReadingCard(reading: OdbReading) {
                             style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.error),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionTimingRow(
+    createdAt: String?,
+    completedAt: String?,
+    status: String,
+) {
+    val fmt = DateTimeFormatter.ofPattern("MMM d, yyyy · h:mm a").withZone(ZoneId.systemDefault())
+
+    fun parseIso(iso: String?): Instant? = iso?.runCatching { Instant.parse(this) }?.getOrNull()
+
+    val createdInstant = parseIso(createdAt)
+    val completedInstant = parseIso(completedAt)
+
+    val durationText: String? = if (createdInstant != null && completedInstant != null) {
+        val secs = completedInstant.epochSecond - createdInstant.epochSecond
+        when {
+            secs < 60 -> "${secs}s"
+            secs < 3600 -> "${secs / 60}m ${secs % 60}s"
+            else -> "${secs / 3600}h ${(secs % 3600) / 60}m"
+        }
+    } else null
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (createdInstant != null) {
+            Text(
+                "Started: ${fmt.format(createdInstant)}",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+        if (status == "complete" && completedInstant != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Completed: ${fmt.format(completedInstant)}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                )
+                if (durationText != null) {
+                    Text(
+                        "· $durationText",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
                 }
             }
         }
