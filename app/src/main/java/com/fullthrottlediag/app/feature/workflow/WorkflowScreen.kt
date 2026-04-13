@@ -119,7 +119,11 @@ fun WorkflowScreen(
                     },
                 )
                 is WorkflowState.SessionCreated -> SessionCreatedContent(s)
-                is WorkflowState.InitialScanRunning -> InitialScanContent(s)
+                is WorkflowState.InitialScanRunning -> InitialScanContent(
+                    state = s,
+                    liveRpm = liveFrame?.rpm,
+                    liveSpeed = liveFrame?.speed,
+                )
                 is WorkflowState.LiveDataActive -> LiveDataActiveContent(
                     state = s,
                     operatingState = operatingState,
@@ -284,7 +288,11 @@ private fun SessionCreatedContent(state: WorkflowState.SessionCreated) {
 }
 
 @Composable
-private fun InitialScanContent(state: WorkflowState.InitialScanRunning) {
+private fun InitialScanContent(
+    state: WorkflowState.InitialScanRunning,
+    liveRpm: Double? = null,
+    liveSpeed: Double? = null,
+) {
     val p = state.progress
     val steps = listOf(
         "Reading DTCs" to p.dtcsRead,
@@ -314,6 +322,14 @@ private fun InitialScanContent(state: WorkflowState.InitialScanRunning) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(label, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        if (liveRpm != null || liveSpeed != null) {
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                liveRpm?.let { PidCard("RPM", it.toInt().toString(), Modifier.width(100.dp)) }
+                liveSpeed?.let { PidCard("Speed", "${it.toInt()} mph", Modifier.width(100.dp)) }
             }
         }
     }

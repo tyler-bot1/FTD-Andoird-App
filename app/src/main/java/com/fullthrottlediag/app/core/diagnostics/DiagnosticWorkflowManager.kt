@@ -88,7 +88,11 @@ class DiagnosticWorkflowManager @Inject constructor(
                     is WorkflowState.VehiclePowerDetected,
                     is WorkflowState.AdapterDetected,
                     is WorkflowState.Idle -> {
-                        scope.launch { identifyVehicle() }
+                        scope.launch {
+                            // Let the poll loop get 2-3 frames through before VIN read grabs the adapter lock
+                            delay(2_000)
+                            identifyVehicle()
+                        }
                     }
                     is WorkflowState.Reconnecting, is WorkflowState.Paused -> {
                         scope.launch { resumeSession() }
@@ -125,24 +129,26 @@ class DiagnosticWorkflowManager @Inject constructor(
         if (vin != null) {
             lastVin = vin
             val decoded = vinRepo.decodeVin(vin)
-            if (decoded is FtdResult.Success && decoded.data.make != null) {
+            val make: String
+            val model: String
+            val year: Int
+            if (decoded is FtdResult.Success) {
                 val d = decoded.data
-                _state.value = WorkflowState.VehicleIdentified(
-                    vin = vin,
-                    make = d.make,
-                    model = d.model ?: "Unknown",
-                    year = d.modelYear?.toIntOrNull() ?: 0,
-                    adapterAddress = addr,
-                )
-                Timber.tag(TAG).i("Vehicle identified: ${d.modelYear} ${d.make} ${d.model}")
-                autoCreateSession()
+                make  = d.make ?: "Unknown"
+                model = d.model ?: "Unknown"
+                year  = d.modelYear?.toIntOrNull() ?: 0
+                Timber.tag(TAG).i("Vehicle identified: ${d.modelYear} $make $model (make=${d.make} model=${d.model})")
             } else {
-                _state.value = WorkflowState.VehicleIdentified(
-                    vin = vin, make = "Unknown", model = "Unknown", year = 0,
-                    adapterAddress = addr,
-                )
-                Timber.tag(TAG).i("VIN read but NHTSA decode incomplete, prompting manual selection")
+                make  = "Unknown"
+                model = "Unknown"
+                year  = 0
+                val errMsg = if (decoded is FtdResult.Error) decoded.message else "unknown"
+                Timber.tag(TAG).w("VIN decode failed: $errMsg — proceeding with VIN-only session")
             }
+            _state.value = WorkflowState.VehicleIdentified(
+                vin = vin, make = make, model = model, year = year, adapterAddress = addr,
+            )
+            autoCreateSession()
         } else {
             Timber.tag(TAG).i("VIN not available via OBD, prompting manual selection")
             _state.value = WorkflowState.ManualVehicleSelection(addr)
@@ -189,40 +195,31 @@ class DiagnosticWorkflowManager @Inject constructor(
     }
 
     private suspend fun runInitialScan(sessionId: Int) {
-        _state.value = WorkflowState.InitialScanRunning(sessionId)
         Timber.tag(TAG).i("Running initial health scan for session=$sessionId")
-
-        var progress = ScanProgress()
-
-        progress = progress.copy(dtcsRead = true)
-        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
-
-        val readiness = obdService.readReadiness()
-        progress = progress.copy(readinessRead = true)
-        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
 
         val dtcResult = obdService.dtcResult.value
         val baselineVoltage = obdService.frameFlow.replayCache.lastOrNull()?.voltage
-
-        progress = progress.copy(
-            freezeFrameRead = true,
-            baselineVoltageRead = true,
-            pidScanRead = true,
-        )
-        _state.value = WorkflowState.InitialScanRunning(sessionId, progress)
 
         _baselineScan.value = BaselineScanSnapshot(
             dtcStored = dtcResult.stored,
             dtcPending = dtcResult.pending,
             dtcPermanent = dtcResult.permanent,
-            readinessMonitors = readiness,
+            readinessMonitors = emptyMap(),
             baselineVoltage = baselineVoltage,
         )
 
-        Timber.tag(TAG).i(
-            "Initial scan complete: dtcs=${dtcResult.all.size} monitors=${readiness.size} voltage=$baselineVoltage"
-        )
+        // Transition to LiveDataActive immediately so the user sees live PIDs.
+        // Readiness monitors are fetched in the background without blocking.
         _state.value = WorkflowState.LiveDataActive(sessionId)
+        Timber.tag(TAG).i("Live data active for session=$sessionId, reading readiness in background")
+
+        scope.launch {
+            val readiness = obdService.readReadiness()
+            _baselineScan.value = _baselineScan.value?.copy(readinessMonitors = readiness)
+            Timber.tag(TAG).i(
+                "Initial scan complete: dtcs=${dtcResult.all.size} monitors=${readiness.size} voltage=$baselineVoltage"
+            )
+        }
     }
 
     fun onReadingPosted() {

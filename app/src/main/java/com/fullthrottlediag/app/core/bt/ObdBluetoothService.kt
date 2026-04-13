@@ -45,12 +45,14 @@ class ObdBluetoothService @Inject constructor(
     companion object {
         private const val TAG        = "ObdBt"
         private val SPP_UUID         = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        private const val POLL_DELAY       = 1200L // ms between full PID sweeps — fast adapters still need ECU time
-        private const val INTER_PID_MS     = 150L  // pause between PID cmds (OBDLink etc. close socket if hammered)
+        private const val POLL_DELAY       = 400L  // ms between full PID sweeps
+        private const val INTER_PID_MS     = 60L   // pause between PID cmds — real bottleneck is ECU response time
         private const val CMD_TIMEOUT      = 3500L // ms per OBD/AT command read
         private const val CMD_TIMEOUT_ATZ  = 6000L // ATZ resets chip; first bytes can be slow
-        private const val CONNECT_TIMEOUT_MS  = 6_000L  // per RFCOMM candidate; close socket to interrupt blocking connect()
-        private const val OPEN_SOCKET_TIMEOUT_MS = 25_000L // hard deadline for all socket attempts combined
+        private const val CONNECT_TIMEOUT_MS  = 6_000L
+        private const val OPEN_SOCKET_TIMEOUT_MS = 25_000L
+        private const val NO_DATA_SKIP_THRESHOLD = 2   // consecutive "NO DATA" before auto-skip
+        private const val RECHECK_INTERVAL       = 30  // re-probe skipped PIDs every N sweeps
     }
 
     enum class BtState {
@@ -88,6 +90,10 @@ class ObdBluetoothService @Inject constructor(
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
     private var pollJob: Job? = null
+
+    /** Tracks consecutive "NO DATA" responses per PID for auto-skip logic. */
+    private val noDataCounts = mutableMapOf<String, Int>()
+    private var sweepCount = 0
 
     /** Serializes all ELM327 command sequences so concurrent callers (poll loop,
      *  VIN read, readiness read) never interleave on the serial stream. */
@@ -136,6 +142,7 @@ class ObdBluetoothService @Inject constructor(
         }
         _state.value = BtState.Connecting
         _lastError.value = null
+        connectStartMs = System.currentTimeMillis()
         val addrSuffix = deviceAddress.takeLast(5)
         Timber.tag(TAG).i("connect requested addr=***$addrSuffix")
         try {
@@ -192,13 +199,15 @@ class ObdBluetoothService @Inject constructor(
             _connectedAdapterName.value = device.name
             Timber.tag(TAG).i("BT link up, handshaking ELM — $address (${device.name ?: "unknown name"})")
 
+            val handshakeStart = System.currentTimeMillis()
             initElm327()
+            val initDone = System.currentTimeMillis()
             fetchDtcs()
+            val dtcDone = System.currentTimeMillis()
 
             _state.value = BtState.Connected
-            // Snapshot so the grid shows DTCs immediately; live PIDs fill in on next poll ticks
             _frameFlow.emit(ObdFrame(dtcCodes = _dtcResult.value.all))
-            Timber.tag(TAG).i("ELM handshaking done, starting live poll")
+            Timber.tag(TAG).i("handshake done — init=${initDone - handshakeStart}ms dtc=${dtcDone - initDone}ms total=${dtcDone - handshakeStart}ms, starting poll")
             startPolling()
         } catch (e: SecurityException) {
             val sys = e.message?.trim().orEmpty()
@@ -272,6 +281,8 @@ class ObdBluetoothService @Inject constructor(
         _dtcResult.value = DtcReadResult()
         _connectedAdapterAddress.value = null
         _connectedAdapterName.value = null
+        noDataCounts.clear()
+        sweepCount = 0
     }
 
     private fun hasBluetoothRuntimePermissions(): Boolean {
@@ -425,10 +436,12 @@ class ObdBluetoothService @Inject constructor(
             try {
                 val timeout = if (cmd == "ATZ") CMD_TIMEOUT_ATZ else CMD_TIMEOUT
                 sendCommand(cmd, timeoutMs = timeout, abortLinkOnIo = false)
-                if (cmd == "ATZ") Thread.sleep(1600) else Thread.sleep(120)
+                if (cmd == "ATZ") Thread.sleep(800) else Thread.sleep(60)
             } catch (_: Exception) {}
         }
     }
+
+    private var connectStartMs: Long = 0L
 
     private fun startPolling() {
         pollJob?.cancel()
@@ -439,7 +452,8 @@ class ObdBluetoothService @Inject constructor(
                 if (frame != null) {
                     if (firstFrame) {
                         firstFrame = false
-                        Timber.tag(TAG).i("first frame — rpm=${frame.rpm} speed=${frame.speed} dtcs=${frame.dtcCodes.size}")
+                        val sinceConnect = if (connectStartMs > 0) System.currentTimeMillis() - connectStartMs else -1
+                        Timber.tag(TAG).i("first frame — rpm=${frame.rpm} speed=${frame.speed} dtcs=${frame.dtcCodes.size} sinceConnect=${sinceConnect}ms")
                     }
                     _frameFlow.emit(frame)
                 }
@@ -448,21 +462,42 @@ class ObdBluetoothService @Inject constructor(
         }
     }
 
+    private fun shouldSkip(cmd: String): Boolean {
+        val count = noDataCounts[cmd] ?: return false
+        if (count < NO_DATA_SKIP_THRESHOLD) return false
+        return sweepCount % RECHECK_INTERVAL != 0
+    }
+
+    private fun recordNoData(cmd: String, raw: String?) {
+        val isNoData = raw == null || raw.contains("NO DATA", ignoreCase = true) ||
+            raw.contains("UNABLE", ignoreCase = true) || raw.contains("ERROR", ignoreCase = true)
+        if (isNoData) {
+            noDataCounts[cmd] = (noDataCounts[cmd] ?: 0) + 1
+        } else {
+            noDataCounts.remove(cmd)
+        }
+    }
+
     private fun pollFrame(): ObdFrame? {
         adapterLock.lock()
         try {
+        val frameStart = System.currentTimeMillis()
+        sweepCount++
         return try {
             if (_state.value != BtState.Connected) return null
 
             fun pollPid(cmd: String, parse: (String) -> Double?): Double? {
-                val raw = sendCommand(cmd, abortLinkOnIo = true) ?: return null
-                val v = parse(raw)
+                if (shouldSkip(cmd)) return null
+                val raw = sendCommand(cmd, abortLinkOnIo = true)
+                recordNoData(cmd, raw)
+                val v = raw?.let(parse)
                 pauseBetweenPids()
                 return v
             }
 
-            val raw010c = sendCommand("010C", abortLinkOnIo = true)
-            val rpm     = raw010c?.let { ObdProtocol.parseRpm(it) }
+            val raw010c = if (shouldSkip("010C")) null else sendCommand("010C", abortLinkOnIo = true)
+            recordNoData("010C", raw010c)
+            val rpm = raw010c?.let { ObdProtocol.parseRpm(it) }
             pauseBetweenPids()
             val speed       = pollPid("010D") { ObdProtocol.parseSpeed(it) }
             val coolantTemp = pollPid("0105") { ObdProtocol.parseCoolantTemp(it) }
@@ -473,11 +508,19 @@ class ObdBluetoothService @Inject constructor(
             val fuelTrim    = pollPid("0106") { ObdProtocol.parseFuelTrim(it) }
             val engineLoad  = pollPid("0104") { ObdProtocol.parseEngineLoad(it) }
             val fuelPressure = pollPid("010B") { ObdProtocol.parseFuelPressure(it) }
-            val voltage     = sendCommand("0142", abortLinkOnIo = true)?.let { ObdProtocol.parseVoltage(it) }
+            val voltage     = if (shouldSkip("0142")) null
+                else sendCommand("0142", abortLinkOnIo = true)?.also { recordNoData("0142", it) }
+                    ?.let { ObdProtocol.parseVoltage(it) }
             val ltftBank1   = pollPid("0107") { ObdProtocol.parseFuelTrimPid(it, "07") }
             val stftBank2   = pollPid("0108") { ObdProtocol.parseFuelTrimPid(it, "08") }
             val ltftBank2   = pollPid("0109") { ObdProtocol.parseFuelTrimPid(it, "09") }
             val timingAdv   = pollPid("010E") { ObdProtocol.parseTimingAdvance(it) }
+
+            val frameDurationMs = System.currentTimeMillis() - frameStart
+            val skipped = noDataCounts.count { it.value >= NO_DATA_SKIP_THRESHOLD }
+            if (sweepCount % 10 == 0) {
+                Timber.tag(TAG).i("pollFrame sweep=$sweepCount dur=${frameDurationMs}ms skipped=$skipped")
+            }
 
             val anyDecoded = listOf(
                 rpm, speed, coolantTemp, intakeTemp, throttlePos, mafRate,

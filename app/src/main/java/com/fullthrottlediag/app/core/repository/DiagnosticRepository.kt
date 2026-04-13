@@ -72,7 +72,8 @@ class DiagnosticRepository @Inject constructor(
                 Timber.tag("Diag").i("synced ${sessions.size} sessions")
                 FtdResult.Success(sessions)
             } else {
-                Timber.tag("Diag").w("syncSessions failed status=${response.code()}")
+                val errBody = response.errorBody()?.string()?.take(300)
+                Timber.tag("Diag").w("syncSessions failed status=${response.code()} body=$errBody")
                 FtdResult.Error("Failed to load sessions: ${response.code()}")
             }
         } catch (e: Exception) {
@@ -91,7 +92,8 @@ class DiagnosticRepository @Inject constructor(
                 Timber.tag("Diag").i("session created id=${session.id}")
                 FtdResult.Success(session)
             } else {
-                Timber.tag("Diag").w("createSession failed status=${response.code()}")
+                val errBody = response.errorBody()?.string()?.take(300)
+                Timber.tag("Diag").w("createSession failed status=${response.code()} body=$errBody")
                 FtdResult.Error("Failed to create session: ${response.code()}")
             }
         } catch (e: Exception) {
