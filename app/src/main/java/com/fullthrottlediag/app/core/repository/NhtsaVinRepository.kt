@@ -1,11 +1,7 @@
 package com.fullthrottlediag.app.core.repository
 
+import com.fullthrottlediag.app.core.api.FtdApiService
 import com.fullthrottlediag.app.core.util.FtdResult
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,44 +13,43 @@ data class VinDecodeResult(
     val modelYear: String?,
 )
 
-/** NHTSA vPIC — free public VIN decode (no API key). */
+/**
+ * Decodes VINs via the FTD backend (/api/diagnostics/vehicles/vin/:vin).
+ * The backend proxies NHTSA vPIC and caches results permanently in DB.
+ * All traffic routes through our own API — no direct third-party calls from the app.
+ */
 @Singleton
 class NhtsaVinRepository @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+    private val api: FtdApiService,
 ) {
-
-    suspend fun decodeVin(vin: String): FtdResult<VinDecodeResult> = withContext(Dispatchers.IO) {
+    suspend fun decodeVin(vin: String): FtdResult<VinDecodeResult> {
         val normalized = vin.trim().uppercase()
         if (normalized.length != 17) {
-            return@withContext FtdResult.Error("VIN must be 17 characters")
+            return FtdResult.Error("VIN must be 17 characters")
         }
-        try {
-            val url = "https://vpic.nhtsa.dot.gov/api/vehicles/decodevinvalues/$normalized?format=json"
-            val req = Request.Builder().url(url).get().build()
-            okHttpClient.newCall(req).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    Timber.tag("VinDecode").w("NHTSA HTTP ${response.code}")
-                    return@withContext FtdResult.Error("Could not decode VIN (${response.code})")
-                }
-                val root = JSONObject(body)
-                val results = root.optJSONArray("Results") ?: return@withContext FtdResult.Error("No decode result")
-                if (results.length() == 0) return@withContext FtdResult.Error("Empty decode result")
-                val row = results.getJSONObject(0)
-                val make = row.optString("Make").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-                val model = row.optString("Model").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-                val year = row.optString("ModelYear").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+        return try {
+            val response = api.decodeVin(normalized)
+            if (response.isSuccessful) {
+                val body = response.body()!!
+                Timber.tag("VinScan").i(
+                    "VIN decode vin=***${normalized.takeLast(4)} make=${body.make} model=${body.model} year=${body.modelYear}"
+                )
                 FtdResult.Success(
                     VinDecodeResult(
-                        vin = normalized,
-                        make = make,
-                        model = model,
-                        modelYear = year,
-                    ),
+                        vin = body.vin,
+                        make = body.make,
+                        model = body.model,
+                        modelYear = body.modelYear,
+                    )
                 )
+            } else {
+                val code = response.code()
+                val errBody = response.errorBody()?.string()?.take(200)
+                Timber.tag("VinScan").w("VIN decode backend error status=$code vin=***${normalized.takeLast(4)} body=$errBody")
+                FtdResult.Error("Could not decode VIN ($code)")
             }
         } catch (e: Exception) {
-            Timber.tag("VinDecode").e(e, "decode failed")
+            Timber.tag("VinScan").e(e, "VIN decode network error")
             FtdResult.Error(e.message ?: "VIN decode failed")
         }
     }

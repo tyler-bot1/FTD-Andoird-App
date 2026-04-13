@@ -9,11 +9,17 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.Route
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
+import timber.log.Timber
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -39,6 +45,39 @@ object NetworkModule {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY
                     else                   HttpLoggingInterceptor.Level.NONE
         }
+
+        val tokenAuthenticator = object : Authenticator {
+            override fun authenticate(route: Route?, response: Response): Request? {
+                val path = response.request.url.encodedPath
+                val isAuthPath = path.contains("/auth/login") ||
+                    path.contains("/auth/refresh") ||
+                    path.contains("/auth/google")
+                if (isAuthPath) return null
+
+                // Don't retry if we already tried refreshing for this call chain
+                if (response.request.header("X-Retry-After-Refresh") != null) {
+                    Timber.tag("Auth").w("401 on $path after refresh — logging out")
+                    lazyAuth.get().logout()
+                    return null
+                }
+
+                Timber.tag("Auth").i("401 on $path — attempting token refresh")
+                val refreshed = runBlocking { lazyAuth.get().refresh() }
+                if (!refreshed) {
+                    Timber.tag("Auth").w("token refresh failed — logging out")
+                    lazyAuth.get().logout()
+                    return null
+                }
+
+                val newToken = tokenStore.getToken() ?: return null
+                Timber.tag("Auth").i("token refreshed, retrying $path")
+                return response.request.newBuilder()
+                    .header("Authorization", "Bearer $newToken")
+                    .header("X-Retry-After-Refresh", "1")
+                    .build()
+            }
+        }
+
         return OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val token = tokenStore.getToken()
@@ -49,21 +88,9 @@ object NetworkModule {
                 } else {
                     chain.request()
                 }
-                val response = chain.proceed(request)
-                // On 401 from a protected endpoint, force logout so MainActivity
-                // navigates to login. Skip auth paths to avoid logout loops.
-                if (response.code == 401) {
-                    val path = request.url.encodedPath
-                    val isAuthPath = path.contains("/auth/login") ||
-                        path.contains("/auth/refresh") ||
-                        path.contains("/auth/google")
-                    if (!isAuthPath) {
-                        android.util.Log.w("Auth", "401 on $path — session expired, forcing logout")
-                        lazyAuth.get().logout()
-                    }
-                }
-                response
+                chain.proceed(request)
             }
+            .authenticator(tokenAuthenticator)
             .addInterceptor(ApiInstrumentInterceptor())
             .addInterceptor(logging)
             .connectTimeout(30, TimeUnit.SECONDS)
