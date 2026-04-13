@@ -52,9 +52,10 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fullthrottlediag.app.core.repository.VinDecodeResult
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -67,6 +68,7 @@ fun VinScanScreen(
     onApplyVin: (VinDecodeResult) -> Unit,
     viewModel: VinScanViewModel = hiltViewModel(),
 ) {
+    TrackScreen("vin_scan")
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val ui by viewModel.ui.collectAsState()
@@ -94,21 +96,15 @@ fun VinScanScreen(
         }
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val recognizer = remember {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    val barcodeScanner = remember {
+        BarcodeScanning.getClient()
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            try {
-                recognizer.close()
-            } catch (_: Exception) {
-            }
+            try { barcodeScanner.close() } catch (_: Exception) {}
             cameraExecutor.shutdown()
-            try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            } catch (_: Exception) {
-            }
+            try { ProcessCameraProvider.getInstance(context).get().unbindAll() } catch (_: Exception) {}
             viewModel.clear()
         }
     }
@@ -126,7 +122,7 @@ fun VinScanScreen(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-            processImageProxy(imageProxy, recognizer, viewModel)
+            processImageProxy(imageProxy, barcodeScanner, viewModel)
         }
         withContext(Dispatchers.Main) {
             try {
@@ -146,7 +142,7 @@ fun VinScanScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Scan VIN") },
+                title = { Text("Scan VIN Barcode") },
                 navigationIcon = {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close")
@@ -170,7 +166,7 @@ fun VinScanScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "Camera permission is required to scan the VIN sticker or door jamb label.",
+                        "Camera permission is required to scan the VIN barcode.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.size(16.dp))
@@ -186,6 +182,40 @@ fun VinScanScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
+            // Scan hint overlay in the centre
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxWidth().size(width = 300.dp, height = 80.dp)) {
+                    val strokePx = 3.dp.toPx()
+                    val cornerLen = 24.dp.toPx()
+                    val w = size.width
+                    val h = size.height
+                    val paint = androidx.compose.ui.graphics.Paint().apply {
+                        color = androidx.compose.ui.graphics.Color.White
+                        strokeWidth = strokePx
+                        style = androidx.compose.ui.graphics.PaintingStyle.Stroke
+                    }
+                    drawContext.canvas.apply {
+                        // top-left
+                        drawLine(androidx.compose.ui.geometry.Offset(0f, cornerLen), androidx.compose.ui.geometry.Offset(0f, 0f), paint)
+                        drawLine(androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(cornerLen, 0f), paint)
+                        // top-right
+                        drawLine(androidx.compose.ui.geometry.Offset(w - cornerLen, 0f), androidx.compose.ui.geometry.Offset(w, 0f), paint)
+                        drawLine(androidx.compose.ui.geometry.Offset(w, 0f), androidx.compose.ui.geometry.Offset(w, cornerLen), paint)
+                        // bottom-left
+                        drawLine(androidx.compose.ui.geometry.Offset(0f, h - cornerLen), androidx.compose.ui.geometry.Offset(0f, h), paint)
+                        drawLine(androidx.compose.ui.geometry.Offset(0f, h), androidx.compose.ui.geometry.Offset(cornerLen, h), paint)
+                        // bottom-right
+                        drawLine(androidx.compose.ui.geometry.Offset(w - cornerLen, h), androidx.compose.ui.geometry.Offset(w, h), paint)
+                        drawLine(androidx.compose.ui.geometry.Offset(w, h - cornerLen), androidx.compose.ui.geometry.Offset(w, h), paint)
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -197,8 +227,7 @@ fun VinScanScreen(
                 when (val s = ui) {
                     is VinScanUiState.Previewing -> {
                         Text(
-                            "Point the camera at the 17-character VIN (door jamb, windshield, or registration). " +
-                                "Hold steady; we’ll read it automatically.",
+                            "Point the camera at the VIN barcode (door jamb label or windshield sticker).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -280,7 +309,7 @@ fun VinScanScreen(
 
 private fun processImageProxy(
     imageProxy: ImageProxy,
-    recognizer: com.google.mlkit.vision.text.TextRecognizer,
+    scanner: com.google.mlkit.vision.barcode.BarcodeScanner,
     viewModel: VinScanViewModel,
 ) {
     val mediaImage = imageProxy.image
@@ -288,12 +317,24 @@ private fun processImageProxy(
         imageProxy.close()
         return
     }
-    val rotation = imageProxy.imageInfo.rotationDegrees
-    val image = InputImage.fromMediaImage(mediaImage, rotation)
-    recognizer.process(image)
-        .addOnSuccessListener { visionText ->
-            viewModel.onOcrText(visionText.text)
+    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+    scanner.process(image)
+        .addOnSuccessListener { barcodes ->
+            for (barcode in barcodes) {
+                val raw = barcode.rawValue ?: continue
+                // VIN barcodes are 17-char alphanumeric (Code 39 / Code 128 / PDF417)
+                // Accept any barcode whose value looks like a VIN
+                val candidate = raw.uppercase().replace(Regex("[^A-HJ-NPR-Z0-9]"), "")
+                if (candidate.length >= 17) {
+                    val vin = candidate.take(17)
+                    Timber.tag("VinScan").i(
+                        "Barcode detected format=${barcode.format} raw_len=${raw.length} vin=***${vin.takeLast(4)}"
+                    )
+                    viewModel.onOcrText(vin) // reuse existing decode pipeline
+                    return@addOnSuccessListener
+                }
+            }
         }
-        .addOnFailureListener { Timber.tag("VinScan").w(it, "ML Kit OCR") }
+        .addOnFailureListener { Timber.tag("VinScan").w(it, "Barcode scan error") }
         .addOnCompleteListener { imageProxy.close() }
 }

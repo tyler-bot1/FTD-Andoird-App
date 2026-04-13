@@ -12,4 +12,8 @@ object VinParser {
         val compact = raw.uppercase().replace(Regex("[^A-HJ-NPR-Z0-9]"), "")
         return vinChars.find(compact)?.value?.uppercase()
     }
+
+    /** Returns true if [raw] is exactly a 17-char VIN with no extra characters. */
+    fun isValidVin(raw: String): Boolean =
+        raw.length == 17 && vinChars.matches(raw.uppercase())
 }

@@ -1,5 +1,7 @@
 package com.fullthrottlediag.app.core.bt
 
+import timber.log.Timber
+
 /**
  * ELM327 AT commands and PID-to-value parsers.
  * All parsing returns null on any decode failure — callers must handle null gracefully.
@@ -148,17 +150,49 @@ object ObdProtocol {
     }
 
     /**
-     * Parse VIN from Mode 09 PID 02 response. The ECU returns the 17-char VIN as
-     * ASCII bytes across one or more CAN frames. Response header is "49 02".
+     * Parse VIN from Mode 09 PID 02 response.
+     *
+     * ELM327 can return the multi-frame CAN response in several formats:
+     *   - Single frame (ISO 15765-4 short): "490201 4A48 44 42 41 45 37..."
+     *   - Multi-frame with line indices: "0: 4902 01 4A 48\r1: 44 42 41 45 37\r2: ..."
+     *   - Compact (ATS0 + ATH0): "49020149484442414537..."
+     *
+     * Strategy:
+     *   1. Strip ELM frame-index prefixes ("0:", "1:", etc.) that appear in multi-frame CAN.
+     *   2. Strip all whitespace / null / ">".
+     *   3. Find every "4902" chunk and collect the payload bytes after the header.
+     *   4. Decode ASCII, keep alphanumeric chars, take first 17.
      */
     fun parseVin(raw: String): String? {
-        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
-        if (compact.contains("NODATA") || compact.contains("ERROR")) return null
-        val chunks = Regex("4902[0-9A-F]{2}([0-9A-F]+)").findAll(compact)
+        if (raw.isBlank()) return null
+        // Uppercase and remove ELM frame-index lines (e.g. "0:", "1:", "10:", etc.)
+        val stripped = raw.uppercase()
+            .replace(Regex("(?m)^\\s*[0-9A-F]{1,2}:\\s*"), "")  // strip "N:" line prefixes
+            .replace(Regex("[\\s>\r\n\u0000]"), "")
+        if (stripped.contains("NODATA") || stripped.contains("ERROR") || stripped.contains("UNABLETOCONNECT")) return null
+
+        Timber.tag("ObdBt").d("parseVin stripped: '${stripped.take(120)}'")
+
+        // Collect all hex payload bytes after any "4902XX" header occurrence
+        val chunks = Regex("4902[0-9A-F]{2}([0-9A-F]*)").findAll(stripped)
         val hexPayload = buildString {
             for (chunk in chunks) append(chunk.groupValues[1])
         }
-        if (hexPayload.length < 34) return null // 17 chars * 2 hex digits
+
+        // Fallback: if no "4902" match, the response might be raw data without the service/PID echo
+        // (ATH1 mode or some adapters). Try pulling all printable ASCII directly from raw.
+        if (hexPayload.length < 34) {
+            val directVin = raw.uppercase()
+                .replace(Regex("[^A-HJ-NPR-Z0-9]"), "")
+                .let { Regex("[A-HJ-NPR-Z0-9]{17}").find(it)?.value }
+            if (directVin != null) {
+                Timber.tag("ObdBt").d("parseVin fallback direct-ASCII match: $directVin")
+                return directVin
+            }
+            Timber.tag("ObdBt").d("parseVin: hexPayload too short (${hexPayload.length} chars), raw='${raw.take(200)}'")
+            return null
+        }
+
         val vin = buildString {
             for (i in hexPayload.indices step 2) {
                 if (i + 2 > hexPayload.length) break
