@@ -26,18 +26,16 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,7 +70,6 @@ fun LiveDataScreen(
     val history      by viewModel.frameHistory.collectAsState()
     val alerts       by viewModel.activeAlerts.collectAsState()
     val connectError by viewModel.connectError.collectAsState()
-    var selectedTab by remember { mutableIntStateOf(0) }
 
     var permissionHint by remember { mutableStateOf<String?>(null) }
 
@@ -181,33 +178,13 @@ fun LiveDataScreen(
                     }
                     ObdBluetoothService.BtState.Connected -> {
                         if (frame != null) {
-                            Column(Modifier.fillMaxSize()) {
-                                if (alerts.isNotEmpty()) {
-                                    Column(
-                                        modifier = Modifier.padding(bottom = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        alerts.forEach { alert ->
-                                            AlertBanner(
-                                                alert = alert,
-                                                onDismiss = { viewModel.dismissAlert(alert.id) },
-                                            )
-                                        }
-                                    }
-                                }
-                                TabRow(selectedTabIndex = selectedTab) {
-                                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
-                                        Text("Gauges", Modifier.padding(vertical = 12.dp))
-                                    }
-                                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
-                                        Text("Charts", Modifier.padding(vertical = 12.dp))
-                                    }
-                                }
-                                when (selectedTab) {
-                                    0 -> LiveDataScrollContent(frame = frame!!, modifier = Modifier.fillMaxSize())
-                                    1 -> LiveDataCharts(frames = history, modifier = Modifier.fillMaxSize())
-                                }
-                            }
+                            LiveDataFullContent(
+                                frame = frame!!,
+                                history = history,
+                                alerts = alerts,
+                                onDismissAlert = { viewModel.dismissAlert(it) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         } else {
                             Column(
                                 modifier = Modifier.align(Alignment.Center),
@@ -270,6 +247,245 @@ fun LiveDataScreen(
 }
 
 @Composable
+private fun LiveDataFullContent(
+    frame: ObdFrame,
+    history: List<ObdFrame>,
+    alerts: List<DiagnosticAlert>,
+    onDismissAlert: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pids = pidRows(frame)
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
+    ) {
+        // Alert banners
+        if (alerts.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    alerts.forEach { alert ->
+                        AlertBanner(
+                            alert = alert,
+                            onDismiss = { onDismissAlert(alert.id) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // DTC codes (if any)
+        if (frame.dtcCodes.isNotEmpty()) {
+            item {
+                DtcSection(codes = frame.dtcCodes)
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+
+        // ── LIVE CHARTS ──────────────────────────────────────────────────────
+        item {
+            SectionHeader("Live Charts")
+        }
+
+        if (history.size < 2) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        "Collecting data… charts appear after a few frames.",
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        } else {
+            item {
+                ChartCard(title = "RPM") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("RPM", "", chartColors[2], history.map { it.rpm }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Speed") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("Speed", "mph", chartColors[0], history.map { it.speed }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Throttle & Engine Load") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("Throttle", "%", chartColors[0], history.map { it.throttlePos }),
+                            ChartSeries("Load", "%", chartColors[3], history.map { it.engineLoad }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Fuel Trim (STFT)") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("STFT", "%", chartColors[0], history.map { it.fuelTrim }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "O2 Sensor Voltage") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("O2", "V", chartColors[3], history.map { it.o2Voltage }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Temperatures") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("Coolant", "°C", chartColors[1], history.map { it.coolantTemp }),
+                            ChartSeries("Intake", "°C", chartColors[2], history.map { it.intakeTemp }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "MAF Rate") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("MAF", "g/s", chartColors[2], history.map { it.mafRate }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Fuel Pressure / MAP") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("Pressure", "kPa", chartColors[1], history.map { it.fuelPressure }),
+                        ),
+                    )
+                }
+            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                ChartCard(title = "Module Voltage") {
+                    FtdLineChart(
+                        series = listOf(
+                            ChartSeries("Voltage", "V", chartColors[3], history.map { it.voltage }),
+                        ),
+                    )
+                }
+            }
+        }
+
+        // ── LIVE GAUGES ───────────────────────────────────────────────────────
+        item {
+            Spacer(Modifier.height(20.dp))
+            SectionHeader("Live Gauges")
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (pids.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            "ECU linked — no live values yet",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Many PIDs only update with the ignition on or the engine running. " +
+                                "Wait a few seconds, or start the engine and values should appear.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        items(pids.chunked(2)) { pair ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LiveDataTile(
+                    row = pair[0],
+                    modifier = Modifier.weight(1f),
+                )
+                if (pair.size > 1) {
+                    LiveDataTile(
+                        row = pair[1],
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Updated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM).format(frame.timestamp)}",
+                style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            title.uppercase(),
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = androidx.compose.ui.unit.TextUnit(1.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
 private fun ConnectionBar(
     state: ObdBluetoothService.BtState,
     onConnect: () -> Unit,
@@ -307,98 +523,24 @@ private data class PidRow(val label: String, val value: String, val unit: String
 private fun pidRows(frame: ObdFrame): List<PidRow> = buildList {
     frame.rpm?.let { add(PidRow("RPM", "${it.toInt()}", null)) }
     frame.speed?.let { add(PidRow("Speed", "${it.toInt()}", "mph")) }
-    frame.coolantTemp?.let { add(PidRow("Coolant", "$it", "°C")) }
-    frame.intakeTemp?.let { add(PidRow("Intake", "$it", "°C")) }
+    frame.coolantTemp?.let { add(PidRow("Coolant Temp", "$it", "°C")) }
+    frame.intakeTemp?.let { add(PidRow("Intake Temp", "$it", "°C")) }
     frame.throttlePos?.let { add(PidRow("Throttle", "$it", "%")) }
-    frame.mafRate?.let { add(PidRow("MAF", "$it", "g/s")) }
-    frame.o2Voltage?.let { add(PidRow("O2 sensor", "$it", "V")) }
-    frame.fuelTrim?.let { add(PidRow("Fuel trim", "$it", "%")) }
-    frame.engineLoad?.let { add(PidRow("Eng. load", "$it", "%")) }
-    frame.fuelPressure?.let { add(PidRow("MAP / press.", "$it", "kPa")) }
-    frame.voltage?.let { add(PidRow("Module V", "$it", "V")) }
-}
-
-@Composable
-private fun LiveDataScrollContent(
-    frame: ObdFrame,
-    modifier: Modifier = Modifier,
-) {
-    val pids = pidRows(frame)
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (frame.dtcCodes.isNotEmpty()) {
-            item {
-                DtcSection(codes = frame.dtcCodes)
-            }
-        }
-
-        if (pids.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "ECU linked — no live values yet",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Many PIDs only update with the ignition on or the engine running. " +
-                                "Wait a few seconds, or start the engine and values should appear.",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-        items(pids.chunked(2)) { pair ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LiveDataTile(
-                    row = pair[0],
-                    modifier = Modifier.weight(1f),
-                )
-                if (pair.size > 1) {
-                    LiveDataTile(
-                        row = pair[1],
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-
-        item {
-            Text(
-                "Updated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM).format(frame.timestamp)}",
-                style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-    }
+    frame.mafRate?.let { add(PidRow("MAF Rate", "$it", "g/s")) }
+    frame.o2Voltage?.let { add(PidRow("O2 Sensor", "$it", "V")) }
+    frame.fuelTrim?.let { add(PidRow("Fuel Trim", "$it", "%")) }
+    frame.engineLoad?.let { add(PidRow("Engine Load", "$it", "%")) }
+    frame.fuelPressure?.let { add(PidRow("MAP / Pressure", "$it", "kPa")) }
+    frame.voltage?.let { add(PidRow("Module Voltage", "$it", "V")) }
 }
 
 @Composable
 private fun DtcSection(codes: List<String>) {
     Column(Modifier.fillMaxWidth()) {
         Text(
-            "Stored / scanned codes",
+            "Stored / Scanned Codes",
             style = MaterialTheme.typography.labelLarge.copy(
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.error,
                 fontWeight = FontWeight.SemiBold,
             ),
         )
@@ -511,77 +653,6 @@ private val chartColors = listOf(
     Color(0xFF2196F3),
     Color(0xFFFF9800),
 )
-
-@Composable
-private fun LiveDataCharts(
-    frames: List<ObdFrame>,
-    modifier: Modifier = Modifier,
-) {
-    if (frames.size < 2) {
-        Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(
-                "Collecting data\u2026 charts appear after a few frames.",
-                style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-                textAlign = TextAlign.Center,
-            )
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            ChartCard(title = "Fuel Trims") {
-                FtdLineChart(
-                    series = listOf(
-                        ChartSeries("STFT", "%", chartColors[0], frames.map { it.fuelTrim }),
-                    ),
-                )
-            }
-        }
-        item {
-            ChartCard(title = "RPM") {
-                FtdLineChart(
-                    series = listOf(
-                        ChartSeries("RPM", "", chartColors[2], frames.map { it.rpm }),
-                    ),
-                )
-            }
-        }
-        item {
-            ChartCard(title = "O2 Voltage") {
-                FtdLineChart(
-                    series = listOf(
-                        ChartSeries("O2", "V", chartColors[3], frames.map { it.o2Voltage }),
-                    ),
-                )
-            }
-        }
-        item {
-            ChartCard(title = "Temperatures") {
-                FtdLineChart(
-                    series = listOf(
-                        ChartSeries("Coolant", "°C", chartColors[1], frames.map { it.coolantTemp }),
-                        ChartSeries("Intake", "°C", chartColors[2], frames.map { it.intakeTemp }),
-                    ),
-                )
-            }
-        }
-        item {
-            ChartCard(title = "Throttle & Load") {
-                FtdLineChart(
-                    series = listOf(
-                        ChartSeries("Throttle", "%", chartColors[0], frames.map { it.throttlePos }),
-                        ChartSeries("Load", "%", chartColors[3], frames.map { it.engineLoad }),
-                    ),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun ChartCard(
