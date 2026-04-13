@@ -48,7 +48,7 @@ class DtcRepository @Inject constructor(
             } else {
                 val err = response.errorBody()?.string()?.take(300)
                 AiUsageTelemetry.logDtcLookup(normalized, status, durationMs, 0, null, false, err)
-                FtdResult.Error("DTC lookup failed: ${response.code()}")
+                FtdResult.Error("DTC lookup failed: $status", code = status)
             }
         } catch (e: Exception) {
             val durationMs = System.currentTimeMillis() - startMs

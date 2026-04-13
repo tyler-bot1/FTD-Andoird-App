@@ -6,6 +6,7 @@ import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.util.isAuthError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -185,10 +186,13 @@ class DiagnosticWorkflowManager @Inject constructor(
                 runInitialScan(sessionId)
             }
             is FtdResult.Error -> {
-                Timber.tag(TAG).w("Auto-create session failed: ${result.message}")
-                _state.value = WorkflowState.ConnectionError(
-                    "Session creation failed: ${result.message}", recoverable = true,
-                )
+                Timber.tag(TAG).w("Auto-create session failed: code=${result.code} msg=${result.message}")
+                if (!result.isAuthError()) {
+                    _state.value = WorkflowState.ConnectionError(
+                        "Session creation failed: ${result.message}", recoverable = true,
+                    )
+                }
+                // auth error: isLoggedIn StateFlow will redirect to Login; don't show ConnectionError
             }
             else -> {}
         }
