@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -45,8 +46,10 @@ fun DeepDiveScreen(
     sessionId: Int,
     onBack: () -> Unit,
     onAiAnalyze: () -> Unit,
+    onInvestigate: () -> Unit = {},
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
+    TrackScreen("deep_dive")
     val session by viewModel.selectedSession.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val isLoading = uiState is SessionsUiState.Loading
@@ -114,6 +117,12 @@ fun DeepDiveScreen(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text("AI Analyze")
+                            }
+                            Button(
+                                onClick = onInvestigate,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("AI Investigate")
                             }
                         }
                         Spacer(Modifier.height(16.dp))
