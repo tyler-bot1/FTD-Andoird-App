@@ -229,6 +229,75 @@ class DiagnosticRepository @Inject constructor(
 
     private data class StreamSsePayload(val token: String?, val usage: LlmTokenUsage?)
 
+    /**
+     * SSE stream from [POST /diagnostics/sessions/{id}/investigate].
+     * Emits raw JSON event strings; caller parses the type field.
+     */
+    fun startInvestigation(sessionId: Int): Flow<String> = channelFlow {
+        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/investigate"
+        val httpReq = Request.Builder()
+            .url(url)
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .header("Accept", "text/event-stream")
+            .build()
+        try {
+            withContext(Dispatchers.IO) {
+                okHttpClient.newCall(httpReq).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("Investigation failed: HTTP ${response.code}")
+                    val source = response.body?.source() ?: throw IOException("Empty response body")
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isEmpty()) continue
+                        send(data)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("Diag").e(e, "startInvestigation stream error sessionId=$sessionId")
+            throw e
+        }
+    }
+
+    /**
+     * SSE stream from [POST /diagnostics/sessions/{id}/investigate/reply].
+     * Resumes a paused investigation after the technician answers a question.
+     */
+    fun replyToInvestigation(sessionId: Int, investigationId: Int, answer: String): Flow<String> = channelFlow {
+        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/investigate/reply"
+        val bodyJson = json.encodeToString(
+            kotlinx.serialization.json.JsonObject.serializer(),
+            kotlinx.serialization.json.buildJsonObject {
+                put("investigationId", kotlinx.serialization.json.JsonPrimitive(investigationId))
+                put("answer", kotlinx.serialization.json.JsonPrimitive(answer))
+            }
+        )
+        val httpReq = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody("application/json".toMediaType()))
+            .header("Accept", "text/event-stream")
+            .build()
+        try {
+            withContext(Dispatchers.IO) {
+                okHttpClient.newCall(httpReq).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("Investigation reply failed: HTTP ${response.code}")
+                    val source = response.body?.source() ?: throw IOException("Empty response body")
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isEmpty()) continue
+                        send(data)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("Diag").e(e, "replyToInvestigation stream error sessionId=$sessionId investigationId=$investigationId")
+            throw e
+        }
+    }
+
     suspend fun analyzeSession(id: Int): FtdResult<String> {
         Timber.tag("Diag").i("analyzeSession id=$id")
         val startMs = System.currentTimeMillis()

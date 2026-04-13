@@ -32,6 +32,9 @@ sealed class Screen(val route: String) {
     data object DeepDive    : Screen("deep_dive/{sessionId}") {
         fun withId(id: Int) = "deep_dive/$id"
     }
+    data object Investigation : Screen("investigation/{sessionId}") {
+        fun withId(id: Int) = "investigation/$id"
+    }
 }
 
 data class BottomNavItem(

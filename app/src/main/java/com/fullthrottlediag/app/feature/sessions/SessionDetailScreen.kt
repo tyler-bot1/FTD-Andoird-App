@@ -96,6 +96,7 @@ fun SessionDetailScreen(
     onDeepDive: () -> Unit,
     onAiAnalyze: () -> Unit,
     onOpenLiveData: () -> Unit,
+    onInvestigate: () -> Unit = {},
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
     TrackScreen("session_detail")
@@ -424,6 +425,20 @@ fun SessionDetailScreen(
                                     ) {
                                         Text("Deep Dive")
                                     }
+                                }
+                            }
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onInvestigate,
+                                    enabled = canAiAnalyze,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("AI Investigate")
                                 }
                             }
                         }
