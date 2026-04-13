@@ -24,6 +24,10 @@ fun ObdFrame.toAddReadingRequest(): AddReadingRequest {
         engineLoad = engineLoad,
         fuelPressure = fuelPressure,
         voltage = voltage,
+        ltftBank1 = ltftBank1,
+        stftBank2 = stftBank2,
+        ltftBank2 = ltftBank2,
+        timingAdvance = timingAdvance,
         dtcCodes = dtcCodes,
         rawData = raw,
     )

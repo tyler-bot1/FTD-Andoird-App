@@ -14,6 +14,14 @@ data class StreamAnalysisRequest(
     val triggeredAlerts: List<String> = emptyList(),
     val vehicleContext: VehicleContext? = null,
     val pastRepairs: List<PastRepair> = emptyList(),
+    val diagnosticFacts: List<String> = emptyList(),
+    val engineeredFeatures: Map<String, Double> = emptyMap(),
+    val operatingStates: List<String> = emptyList(),
+    val dataQualityScore: Double? = null,
+    val staleSensors: List<String> = emptyList(),
+    val ltftBank1: Double? = null,
+    val stftBank2: Double? = null,
+    val ltftBank2: Double? = null,
     /** Tells the backend to append a JSON extraction block so the LLM reliably returns StructuredDiagnosis. */
     val structured: Boolean = true,
 )

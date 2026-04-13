@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Cable
@@ -29,13 +30,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,8 +57,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkflowScreen(
+    onBack: () -> Unit = {},
     onNavigateToSession: (Int) -> Unit = {},
     onNavigateToAiAnalysis: (Int) -> Unit = {},
     viewModel: WorkflowViewModel = hiltViewModel(),
@@ -65,7 +73,38 @@ fun WorkflowScreen(
     val dataQuality by viewModel.dataQuality.collectAsState()
     val baseline by viewModel.baselineScan.collectAsState()
 
-    Surface(modifier = Modifier.fillMaxSize()) {
+    val handleBack: () -> Unit = {
+        when (state) {
+            is WorkflowState.LiveDataActive,
+            is WorkflowState.AiAnalysisRunning -> {
+                viewModel.endSession()
+                onBack()
+            }
+            is WorkflowState.Paused,
+            is WorkflowState.Reconnecting -> {
+                viewModel.returnToIdle()
+                onBack()
+            }
+            else -> onBack()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Diagnostics", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = handleBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+        },
+    ) { innerPadding ->
+    Surface(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         AnimatedContent(targetState = state::class, label = "workflow") { _ ->
             when (val s = state) {
                 is WorkflowState.Idle -> IdleContent(
@@ -120,6 +159,7 @@ fun WorkflowScreen(
                 )
             }
         }
+    }
     }
 }
 

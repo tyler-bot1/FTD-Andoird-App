@@ -117,6 +117,18 @@ object ObdProtocol {
         return (bytes[2] - 128) * 100.0 / 128.0
     }
 
+    fun parseFuelTrimPid(raw: String, pidHex: String): Double? {
+        val bytes = bytesMode01Pid(raw, pidHex) ?: return null
+        if (bytes.size < 3) return null
+        return (bytes[2] - 128) * 100.0 / 128.0
+    }
+
+    fun parseTimingAdvance(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "0E") ?: return null
+        if (bytes.size < 3) return null
+        return bytes[2] / 2.0 - 64.0
+    }
+
     fun parseEngineLoad(raw: String): Double? {
         val bytes = bytesMode01Pid(raw, "04") ?: return null
         if (bytes.size < 3) return null

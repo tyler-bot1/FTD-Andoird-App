@@ -452,6 +452,10 @@ class ObdBluetoothService @Inject constructor(
             val engineLoad  = pollPid("0104") { ObdProtocol.parseEngineLoad(it) }
             val fuelPressure = pollPid("010B") { ObdProtocol.parseFuelPressure(it) }
             val voltage     = sendCommand("0142", abortLinkOnIo = true)?.let { ObdProtocol.parseVoltage(it) }
+            val ltftBank1   = pollPid("0107") { ObdProtocol.parseFuelTrimPid(it, "07") }
+            val stftBank2   = pollPid("0108") { ObdProtocol.parseFuelTrimPid(it, "08") }
+            val ltftBank2   = pollPid("0109") { ObdProtocol.parseFuelTrimPid(it, "09") }
+            val timingAdv   = pollPid("010E") { ObdProtocol.parseTimingAdvance(it) }
 
             val anyDecoded = listOf(
                 rpm, speed, coolantTemp, intakeTemp, throttlePos, mafRate,
@@ -466,7 +470,9 @@ class ObdBluetoothService @Inject constructor(
                 rpm = rpm, speed = speed, coolantTemp = coolantTemp, intakeTemp = intakeTemp,
                 throttlePos = throttlePos, mafRate = mafRate, o2Voltage = o2Voltage,
                 fuelTrim = fuelTrim, engineLoad = engineLoad, fuelPressure = fuelPressure,
-                voltage = voltage, dtcCodes = _dtcResult.value.all,
+                voltage = voltage, ltftBank1 = ltftBank1, stftBank2 = stftBank2,
+                ltftBank2 = ltftBank2, timingAdvance = timingAdv,
+                dtcCodes = _dtcResult.value.all,
             )
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "OBD poll failed")

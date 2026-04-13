@@ -101,6 +101,10 @@ data class AddReadingRequest(
     val engineLoad: Double? = null,
     val fuelPressure: Double? = null,
     val voltage: Double? = null,
+    val ltftBank1: Double? = null,
+    val stftBank2: Double? = null,
+    val ltftBank2: Double? = null,
+    val timingAdvance: Double? = null,
     val dtcCodes: List<String> = emptyList(),
     val rawData: String? = null,
 )

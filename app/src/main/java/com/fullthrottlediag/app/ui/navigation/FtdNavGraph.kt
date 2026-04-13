@@ -108,6 +108,7 @@ fun FtdNavGraph(
 
         composable(Screen.Workflow.route) {
             WorkflowScreen(
+                onBack = { navController.popBackStack() },
                 onNavigateToSession = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
                 onNavigateToAiAnalysis = { id -> navController.navigate(Screen.AiAnalysis.withId(id)) },
             )
