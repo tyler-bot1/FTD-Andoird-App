@@ -36,6 +36,8 @@ object ObdProtocol {
     const val DTC_PENDING   = "07"    // Mode 07: pending DTCs
     const val DTC_PERMANENT = "0A"    // Mode 0A: permanent DTCs (OBD2 2010+)
     const val DTC_CLEAR     = "04"    // Mode 04: clear DTCs
+    const val VIN_REQUEST   = "0902"  // Mode 09 PID 02: Vehicle Identification Number
+    const val READINESS_REQUEST = "0101" // Mode 01 PID 01: readiness monitors + DTC count
 
     // ── Response parsers ─────────────────────────────────────────────────────
 
@@ -131,6 +133,54 @@ object ObdProtocol {
         val bytes = bytesMode01Pid(raw, "42") ?: return null
         if (bytes.size < 4) return null
         return ((bytes[2] * 256.0) + bytes[3]) / 1000.0
+    }
+
+    /**
+     * Parse VIN from Mode 09 PID 02 response. The ECU returns the 17-char VIN as
+     * ASCII bytes across one or more CAN frames. Response header is "49 02".
+     */
+    fun parseVin(raw: String): String? {
+        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
+        if (compact.contains("NODATA") || compact.contains("ERROR")) return null
+        val chunks = Regex("4902[0-9A-F]{2}([0-9A-F]+)").findAll(compact)
+        val hexPayload = buildString {
+            for (chunk in chunks) append(chunk.groupValues[1])
+        }
+        if (hexPayload.length < 34) return null // 17 chars * 2 hex digits
+        val vin = buildString {
+            for (i in hexPayload.indices step 2) {
+                if (i + 2 > hexPayload.length) break
+                val code = hexPayload.substring(i, i + 2).toIntOrNull(16) ?: continue
+                val c = code.toChar()
+                if (c.isLetterOrDigit()) append(c)
+            }
+        }
+        return if (vin.length >= 17) vin.take(17) else null
+    }
+
+    /**
+     * Parse readiness monitors from Mode 01 PID 01 response.
+     * Returns a map of monitor name -> complete (true) or incomplete (false).
+     * Byte B (index 2) bits 0-6 = monitor supported flags; byte C/D = completeness.
+     */
+    fun parseReadiness(raw: String): Map<String, Boolean> {
+        val bytes = bytesMode01Pid(raw, "01") ?: return emptyMap()
+        if (bytes.size < 6) return emptyMap()
+        val supported = bytes[3]
+        val incomplete = bytes[4]
+
+        val monitors = mutableMapOf<String, Boolean>()
+        val names = listOf("Misfire", "Fuel System", "Components",
+            "Catalyst", "Heated Catalyst", "EVAP System", "Secondary Air",
+            "O2 Sensor", "O2 Sensor Heater", "EGR/VVT")
+
+        for (i in 0 until minOf(names.size, 8)) {
+            val bit = 1 shl i
+            if (supported and bit != 0) {
+                monitors[names[i]] = (incomplete and bit == 0)
+            }
+        }
+        return monitors
     }
 
     /**

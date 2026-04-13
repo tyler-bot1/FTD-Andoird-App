@@ -23,6 +23,7 @@ sealed class Screen(val route: String) {
     data object AiAnalysis : Screen("sessions/{sessionId}/ai_analyze") {
         fun withId(id: Int) = "sessions/$id/ai_analyze"
     }
+    data object Workflow     : Screen("workflow")
     data object DtcLookup   : Screen("dtc")
     data object Settings    : Screen("settings")
     data object Admin       : Screen("admin")
