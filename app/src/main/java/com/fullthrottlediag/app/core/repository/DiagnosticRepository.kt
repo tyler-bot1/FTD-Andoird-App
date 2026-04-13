@@ -11,6 +11,7 @@ import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
 import com.fullthrottlediag.app.core.model.StreamToken
 import com.fullthrottlediag.app.core.telemetry.AiUsageTelemetry
@@ -50,6 +51,17 @@ class DiagnosticRepository @Inject constructor(
 
     fun observeSessions(): Flow<List<DiagnosticSession>> =
         sessionDao.observeAll().map { entities -> entities.map { it.toDomain() } }
+
+    fun getCachedSession(id: Int): DiagnosticSession? =
+        sessionDao.getByIdSync(id)?.toDomain()
+
+    fun getPastRepairsByVin(vin: String, excludeSessionId: Int): List<DiagnosticSession> {
+        if (vin.isBlank()) return emptyList()
+        return sessionDao.getByVinSync(vin)
+            .filter { it.id != excludeSessionId }
+            .map { it.toDomain() }
+            .filter { it.repairActions.isNotEmpty() }
+    }
 
     suspend fun syncSessions(): FtdResult<List<DiagnosticSession>> {
         return try {
@@ -259,18 +271,43 @@ class DiagnosticRepository @Inject constructor(
         }
     }
 
+    suspend fun submitOutcome(id: Int, request: SessionOutcomeRequest): FtdResult<DiagnosticSession> {
+        Timber.tag("Diag").i("submitOutcome id=$id actions=${request.repairActions.size} resolved=${request.resolved}")
+        return try {
+            val response = api.submitSessionOutcome(id, request)
+            if (response.isSuccessful) {
+                val session = response.body()!!
+                sessionDao.upsert(session.toEntity())
+                Timber.tag("Diag").i("outcome submitted id=$id")
+                FtdResult.Success(session)
+            } else {
+                Timber.tag("Diag").w("submitOutcome failed id=$id status=${response.code()}")
+                FtdResult.Error("Failed to save outcome: ${response.code()}")
+            }
+        } catch (e: Exception) {
+            Timber.tag("Diag").e(e, "submitOutcome network error id=$id")
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
     // ── Mappers ───────────────────────────────────────────────────────────────
 
     private fun DiagnosticSession.toEntity() = SessionEntity(
         id = id, title = title, vehicleMake = vehicleMake, vehicleModel = vehicleModel,
         vehicleYear = vehicleYear, vehicleVin = vehicleVin, customerConcern = customerConcern,
-        status = status, aiSummary = aiSummary, createdAt = createdAt, completedAt = completedAt,
+        status = status, aiSummary = aiSummary,
+        repairActionsJson = if (repairActions.isNotEmpty()) json.encodeToString(ListSerializer(String.serializer()), repairActions) else null,
+        repairResolved = repairResolved, repairNotes = repairNotes,
+        createdAt = createdAt, completedAt = completedAt,
     )
 
     private fun SessionEntity.toDomain() = DiagnosticSession(
         id = id, title = title, vehicleMake = vehicleMake, vehicleModel = vehicleModel,
         vehicleYear = vehicleYear, vehicleVin = vehicleVin, customerConcern = customerConcern,
-        status = status, aiSummary = aiSummary, createdAt = createdAt, completedAt = completedAt,
+        status = status, aiSummary = aiSummary,
+        repairActions = repairActionsJson?.let { runCatching { json.decodeFromString(ListSerializer(String.serializer()), it) }.getOrDefault(emptyList()) } ?: emptyList(),
+        repairResolved = repairResolved, repairNotes = repairNotes,
+        createdAt = createdAt, completedAt = completedAt,
     )
 
     private fun OdbReading.toEntity() = ReadingEntity(

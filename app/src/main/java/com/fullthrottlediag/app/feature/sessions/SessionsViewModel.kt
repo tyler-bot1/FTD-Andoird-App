@@ -6,21 +6,26 @@ import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.bt.toAddReadingRequest
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
+import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.util.FtdResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import timber.log.Timber
 import javax.inject.Inject
 
 private const val READING_POST_INTERVAL_MS = 5_000L
+/** After live data (OBD frames) stops, complete the session on the server so it leaves the active list. */
+private const val LIVE_DATA_IDLE_COMPLETE_MS = 5 * 60 * 1000L
 
 @HiltViewModel
 class SessionsViewModel @Inject constructor(
@@ -47,6 +52,44 @@ class SessionsViewModel @Inject constructor(
     val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
 
     private var recordingJob: Job? = null
+    /** Fires [completeSessionIfStillActive] after [LIVE_DATA_IDLE_COMPLETE_MS] once recording stops. */
+    private var expireAfterLiveDataStoppedJob: Job? = null
+
+    private fun cancelExpireAfterLiveDataStopped() {
+        expireAfterLiveDataStoppedJob?.cancel()
+        expireAfterLiveDataStoppedJob = null
+    }
+
+    private fun scheduleExpireAfterLiveDataStopped(sessionId: Int) {
+        cancelExpireAfterLiveDataStopped()
+        expireAfterLiveDataStoppedJob = viewModelScope.launch {
+            delay(LIVE_DATA_IDLE_COMPLETE_MS)
+            Timber.tag("Sessions").i("recording stopped; idle timeout completing session id=$sessionId")
+            completeSessionIfStillActive(sessionId)
+        }
+    }
+
+    private fun completeSessionIfStillActive(sessionId: Int) {
+        viewModelScope.launch {
+            when (val cur = diagRepo.getSession(sessionId)) {
+                is FtdResult.Success -> {
+                    if (cur.data.status == "complete") return@launch
+                    when (val done = diagRepo.completeSession(sessionId)) {
+                        is FtdResult.Success -> {
+                            Timber.tag("Sessions").i("session auto-completed id=$sessionId")
+                            refresh()
+                            if (_selectedSession.value?.id == sessionId) {
+                                _selectedSession.value = done.data
+                            }
+                        }
+                        is FtdResult.Error -> Timber.tag("Sessions").w("auto-complete failed: ${done.message}")
+                        else -> {}
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {
@@ -128,6 +171,7 @@ class SessionsViewModel @Inject constructor(
     }
 
     fun completeSession(id: Int) {
+        cancelExpireAfterLiveDataStopped()
         viewModelScope.launch {
             when (val r = diagRepo.completeSession(id)) {
                 is FtdResult.Success -> _selectedSession.value = r.data
@@ -136,17 +180,70 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
+    fun submitOutcome(id: Int, request: SessionOutcomeRequest, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.value = SessionsUiState.Loading
+            when (val completeResult = diagRepo.completeSession(id)) {
+                is FtdResult.Success -> {
+                    when (val r = diagRepo.submitOutcome(id, request)) {
+                        is FtdResult.Success -> {
+                            _selectedSession.value = r.data
+                            _uiState.value = SessionsUiState.Idle
+                            FtdTelemetry.log(
+                                FtdTelemetry.SEVERITY_INFO, "Sessions",
+                                "Repair outcome submitted: sessionId=$id resolved=${request.resolved}" +
+                                    " actions=${request.repairActions.size}",
+                                attributes = mapOf(
+                                    "sessionId" to id.toString(),
+                                    "resolved"  to request.resolved.toString(),
+                                    "actionCount" to request.repairActions.size.toString(),
+                                ),
+                            )
+                            refresh()
+                            onDone(true)
+                        }
+                        is FtdResult.Error -> {
+                            _selectedSession.value = completeResult.data
+                            _uiState.value = SessionsUiState.Error(r.message)
+                            onDone(false)
+                        }
+                        else -> onDone(false)
+                    }
+                }
+                is FtdResult.Error -> {
+                    _uiState.value = SessionsUiState.Error(completeResult.message)
+                    onDone(false)
+                }
+                else -> onDone(false)
+            }
+        }
+    }
+
     /**
      * Posts throttled readings from [ObdBluetoothService.frameFlow] to the given session.
      * Requires an active OBD link (e.g. user connected from Live Data).
+     *
+     * If no OBD frames arrive for [LIVE_DATA_IDLE_COMPLETE_MS] while recording, the session is
+     * completed automatically (live data stopped). After [stopRecording], the same idle window
+     * applies before completing, so abandoned sessions do not stay "active" forever.
      */
     fun startRecording(sessionId: Int) {
         stopRecording()
+        cancelExpireAfterLiveDataStopped()
         recordingJob = viewModelScope.launch {
+            val parentJob = this.coroutineContext[Job]!!
             _recordingState.value = RecordingState.Recording(sessionId)
             var lastPostAt = 0L
+            var liveDataIdleJob: Job? = null
             try {
                 obdService.frameFlow.collect { frame ->
+                    liveDataIdleJob?.cancel()
+                    liveDataIdleJob = launch {
+                        delay(LIVE_DATA_IDLE_COMPLETE_MS)
+                        Timber.tag("Sessions").i("no live OBD frames for 5m; completing session id=$sessionId")
+                        completeSessionIfStillActive(sessionId)
+                        parentJob.cancel()
+                    }
                     val now = System.currentTimeMillis()
                     if (now - lastPostAt < READING_POST_INTERVAL_MS) return@collect
                     lastPostAt = now
@@ -160,14 +257,21 @@ class SessionsViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 Timber.tag("Sessions").w(e, "recording job ended")
+            } finally {
+                liveDataIdleJob?.cancel()
+                _recordingState.value = RecordingState.Idle
             }
         }
     }
 
     fun stopRecording() {
+        val sessionId = (_recordingState.value as? RecordingState.Recording)?.sessionId
         recordingJob?.cancel()
         recordingJob = null
         _recordingState.value = RecordingState.Idle
+        if (sessionId != null) {
+            scheduleExpireAfterLiveDataStopped(sessionId)
+        }
     }
 
     fun connectObd(deviceAddress: String = "") {
@@ -183,7 +287,10 @@ class SessionsViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        stopRecording()
+        cancelExpireAfterLiveDataStopped()
+        recordingJob?.cancel()
+        recordingJob = null
+        _recordingState.value = RecordingState.Idle
         super.onCleared()
     }
 }
