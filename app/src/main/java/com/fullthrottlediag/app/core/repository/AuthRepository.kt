@@ -10,6 +10,7 @@ import com.fullthrottlediag.app.core.util.FtdResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,7 +23,11 @@ class AuthRepository @Inject constructor(
     private val _currentUser = MutableStateFlow<User?>(null)
     val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
 
-    val isLoggedIn get() = tokenStore.hasToken()
+    private val _isLoggedIn = MutableStateFlow(tokenStore.hasToken())
+    val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
+
+    /** Synchronous check used during app startup before flows are observed. */
+    val hasStoredToken get() = tokenStore.hasToken()
 
     suspend fun login(username: String, password: String): FtdResult<User> {
         Timber.tag("Auth").i("login attempt user=$username")
@@ -32,6 +37,7 @@ class AuthRepository @Inject constructor(
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
                 _currentUser.value = body.user
+                _isLoggedIn.value = true
                 syncTelemetryUser(body.user)
                 Timber.tag("Auth").i("login success user=$username role=${body.user.role}")
                 FtdResult.Success(body.user)
@@ -47,18 +53,23 @@ class AuthRepository @Inject constructor(
     }
 
     suspend fun googleLogin(credential: String): FtdResult<User> {
+        Timber.tag("Auth").i("google login attempt")
         return try {
             val response = api.googleAuth(GoogleAuthRequest(credential))
             if (response.isSuccessful) {
                 val body = response.body()!!
                 tokenStore.saveToken(body.token)
                 _currentUser.value = body.user
+                _isLoggedIn.value = true
                 syncTelemetryUser(body.user)
+                Timber.tag("Auth").i("google login success user=${body.user.username} role=${body.user.role}")
                 FtdResult.Success(body.user)
             } else {
+                Timber.tag("Auth").w("google login failed status=${response.code()}")
                 FtdResult.Error(parseError(response.errorBody()?.string()), response.code())
             }
         } catch (e: Exception) {
+            Timber.tag("Auth").e(e, "google login network error")
             FtdResult.Error(e.message ?: "Network error")
         }
     }
@@ -70,14 +81,18 @@ class AuthRepository @Inject constructor(
                 val user = response.body()!!
                 _currentUser.value = user
                 syncTelemetryUser(user)
+                Timber.tag("Auth").i("fetchMe success user=${user.username}")
                 FtdResult.Success(user)
             } else {
+                Timber.tag("Auth").w("fetchMe failed status=${response.code()}")
                 if (response.code() == 401) {
+                    Timber.tag("Auth").w("token expired / invalid — forcing logout")
                     logout()
                 }
                 FtdResult.Error(parseError(response.errorBody()?.string()), response.code())
             }
         } catch (e: Exception) {
+            Timber.tag("Auth").e(e, "fetchMe network error")
             FtdResult.Error(e.message ?: "Network error")
         }
     }
@@ -87,11 +102,14 @@ class AuthRepository @Inject constructor(
             val response = api.refresh()
             if (response.isSuccessful) {
                 tokenStore.saveToken(response.body()!!.token)
+                Timber.tag("Auth").i("token refreshed")
                 true
             } else {
+                Timber.tag("Auth").w("token refresh failed status=${response.code()}")
                 false
             }
         } catch (e: Exception) {
+            Timber.tag("Auth").e(e, "token refresh network error")
             false
         }
     }
@@ -100,6 +118,7 @@ class AuthRepository @Inject constructor(
         Timber.tag("Auth").i("logout user=${_currentUser.value?.username ?: "unknown"}")
         tokenStore.clearToken()
         _currentUser.value = null
+        _isLoggedIn.value = false
         syncTelemetryUser(null)
     }
 
