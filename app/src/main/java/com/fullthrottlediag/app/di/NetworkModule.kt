@@ -31,7 +31,10 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(tokenStore: TokenStore): OkHttpClient {
+    fun provideOkHttpClient(
+        tokenStore: TokenStore,
+        lazyAuth: dagger.Lazy<com.fullthrottlediag.app.core.repository.AuthRepository>,
+    ): OkHttpClient {
         val logging = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY
                     else                   HttpLoggingInterceptor.Level.NONE
@@ -46,7 +49,20 @@ object NetworkModule {
                 } else {
                     chain.request()
                 }
-                chain.proceed(request)
+                val response = chain.proceed(request)
+                // On 401 from a protected endpoint, force logout so MainActivity
+                // navigates to login. Skip auth paths to avoid logout loops.
+                if (response.code == 401) {
+                    val path = request.url.encodedPath
+                    val isAuthPath = path.contains("/auth/login") ||
+                        path.contains("/auth/refresh") ||
+                        path.contains("/auth/google")
+                    if (!isAuthPath) {
+                        android.util.Log.w("Auth", "401 on $path — session expired, forcing logout")
+                        lazyAuth.get().logout()
+                    }
+                }
+                response
             }
             .addInterceptor(ApiInstrumentInterceptor())
             .addInterceptor(logging)
