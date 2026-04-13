@@ -9,7 +9,7 @@ import com.fullthrottlediag.app.core.db.entity.SessionEntity
 
 @Database(
     entities  = [SessionEntity::class, ReadingEntity::class],
-    version   = 1,
+    version   = 2,
     exportSchema = false,
 )
 abstract class FtdDatabase : RoomDatabase() {

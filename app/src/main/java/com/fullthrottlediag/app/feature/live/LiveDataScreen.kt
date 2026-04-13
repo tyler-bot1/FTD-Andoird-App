@@ -30,16 +30,21 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +53,10 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.bt.ObdFrame
+import com.fullthrottlediag.app.core.diagnostics.AlertSeverity
+import com.fullthrottlediag.app.core.diagnostics.DiagnosticAlert
+import com.fullthrottlediag.app.ui.components.ChartSeries
+import com.fullthrottlediag.app.ui.components.FtdLineChart
 import com.fullthrottlediag.app.ui.theme.FtdNumericStyle
 import timber.log.Timber
 
@@ -56,10 +65,14 @@ import timber.log.Timber
 fun LiveDataScreen(
     viewModel: LiveDataViewModel = hiltViewModel(),
 ) {
+    TrackScreen("live_data")
     val context = LocalContext.current
     val btState      by viewModel.bluetoothState.collectAsState()
     val frame        by viewModel.liveFrame.collectAsState()
+    val history      by viewModel.frameHistory.collectAsState()
+    val alerts       by viewModel.activeAlerts.collectAsState()
     val connectError by viewModel.connectError.collectAsState()
+    var selectedTab by remember { mutableIntStateOf(0) }
 
     var permissionHint by remember { mutableStateOf<String?>(null) }
 
@@ -168,10 +181,33 @@ fun LiveDataScreen(
                     }
                     ObdBluetoothService.BtState.Connected -> {
                         if (frame != null) {
-                            LiveDataScrollContent(
-                                frame = frame!!,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Column(Modifier.fillMaxSize()) {
+                                if (alerts.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        alerts.forEach { alert ->
+                                            AlertBanner(
+                                                alert = alert,
+                                                onDismiss = { viewModel.dismissAlert(alert.id) },
+                                            )
+                                        }
+                                    }
+                                }
+                                TabRow(selectedTabIndex = selectedTab) {
+                                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
+                                        Text("Gauges", Modifier.padding(vertical = 12.dp))
+                                    }
+                                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
+                                        Text("Charts", Modifier.padding(vertical = 12.dp))
+                                    }
+                                }
+                                when (selectedTab) {
+                                    0 -> LiveDataScrollContent(frame = frame!!, modifier = Modifier.fillMaxSize())
+                                    1 -> LiveDataCharts(frames = history, modifier = Modifier.fillMaxSize())
+                                }
+                            }
                         } else {
                             Column(
                                 modifier = Modifier.align(Alignment.Center),
@@ -423,6 +459,150 @@ private fun LiveDataTile(
                     ),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AlertBanner(
+    alert: DiagnosticAlert,
+    onDismiss: () -> Unit,
+) {
+    val (containerColor, contentColor) = when (alert.severity) {
+        AlertSeverity.CRITICAL -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        AlertSeverity.WARNING -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        AlertSeverity.INFO -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    alert.title,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor,
+                    ),
+                )
+                Text(
+                    alert.message,
+                    style = MaterialTheme.typography.bodySmall.copy(color = contentColor),
+                )
+            }
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.padding(start = 8.dp),
+            ) {
+                Text("OK", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+private val chartColors = listOf(
+    Color(0xFF4CAF50),
+    Color(0xFFF44336),
+    Color(0xFF2196F3),
+    Color(0xFFFF9800),
+)
+
+@Composable
+private fun LiveDataCharts(
+    frames: List<ObdFrame>,
+    modifier: Modifier = Modifier,
+) {
+    if (frames.size < 2) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                "Collecting data\u2026 charts appear after a few frames.",
+                style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            ChartCard(title = "Fuel Trims") {
+                FtdLineChart(
+                    series = listOf(
+                        ChartSeries("STFT", "%", chartColors[0], frames.map { it.fuelTrim }),
+                    ),
+                )
+            }
+        }
+        item {
+            ChartCard(title = "RPM") {
+                FtdLineChart(
+                    series = listOf(
+                        ChartSeries("RPM", "", chartColors[2], frames.map { it.rpm }),
+                    ),
+                )
+            }
+        }
+        item {
+            ChartCard(title = "O2 Voltage") {
+                FtdLineChart(
+                    series = listOf(
+                        ChartSeries("O2", "V", chartColors[3], frames.map { it.o2Voltage }),
+                    ),
+                )
+            }
+        }
+        item {
+            ChartCard(title = "Temperatures") {
+                FtdLineChart(
+                    series = listOf(
+                        ChartSeries("Coolant", "°C", chartColors[1], frames.map { it.coolantTemp }),
+                        ChartSeries("Intake", "°C", chartColors[2], frames.map { it.intakeTemp }),
+                    ),
+                )
+            }
+        }
+        item {
+            ChartCard(title = "Throttle & Load") {
+                FtdLineChart(
+                    series = listOf(
+                        ChartSeries("Throttle", "%", chartColors[0], frames.map { it.throttlePos }),
+                        ChartSeries("Load", "%", chartColors[3], frames.map { it.engineLoad }),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+            Spacer(Modifier.height(8.dp))
+            content()
         }
     }
 }

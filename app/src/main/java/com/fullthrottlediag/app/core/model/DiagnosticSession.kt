@@ -17,6 +17,9 @@ data class DiagnosticSession(
     val status: String = "active",     // "active" | "complete"
     val aiSummary: String? = null,
     val maintenanceRecommendations: String? = null,
+    val repairActions: List<String> = emptyList(),
+    val repairResolved: Boolean? = null,
+    val repairNotes: String? = null,
     val createdAt: String? = null,
     val completedAt: String? = null,
     val readings: List<OdbReading> = emptyList(),
@@ -52,6 +55,38 @@ data class CreateSessionRequest(
     val customerConcern: String? = null,
     val shopId: Int? = null,
 )
+
+@Serializable
+data class SessionOutcomeRequest(
+    val repairActions: List<String> = emptyList(),
+    val resolved: Boolean = false,
+    val notes: String? = null,
+)
+
+object CommonRepairActions {
+    val all = listOf(
+        "Vacuum leak repair",
+        "MAF sensor replacement",
+        "O2 sensor replacement",
+        "Spark plug replacement",
+        "Ignition coil replacement",
+        "Fuel injector cleaning/replacement",
+        "Catalytic converter replacement",
+        "EGR valve cleaning/replacement",
+        "Thermostat replacement",
+        "Coolant leak repair",
+        "Intake manifold gasket replacement",
+        "Air filter replacement",
+        "Fuel pump replacement",
+        "Throttle body cleaning",
+        "PCV valve replacement",
+        "Battery replacement",
+        "Alternator replacement",
+        "Wiring harness repair",
+        "ECU reset/reprogram",
+        "Other",
+    )
+}
 
 @Serializable
 data class AddReadingRequest(

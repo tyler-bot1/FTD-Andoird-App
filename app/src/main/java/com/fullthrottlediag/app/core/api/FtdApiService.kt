@@ -6,12 +6,14 @@ import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.model.User
 import kotlinx.serialization.Serializable
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -46,6 +48,14 @@ data class AnalyzeResponse(
 
 @Serializable
 data class GenericOkResponse(val ok: Boolean, val message: String? = null)
+
+@Serializable
+data class VinDecodeResponse(
+    val vin: String,
+    val make: String? = null,
+    val model: String? = null,
+    val modelYear: String? = null,
+)
 
 // ── API Service ───────────────────────────────────────────────────────────────
 
@@ -89,9 +99,19 @@ interface FtdApiService {
     @POST("diagnostics/sessions/{id}/complete")
     suspend fun completeSession(@Path("id") id: Int): Response<DiagnosticSession>
 
+    @PATCH("diagnostics/sessions/{id}/outcome")
+    suspend fun submitSessionOutcome(
+        @Path("id") id: Int,
+        @Body body: SessionOutcomeRequest,
+    ): Response<DiagnosticSession>
+
     // DTC lookup
     @GET("diagnostics/dtc/{code}")
     suspend fun lookupDtc(@Path("code") code: String): Response<DtcLookupResult>
+
+        // VIN decode (proxied through backend — caches permanently in DB)
+    @GET("diagnostics/vehicles/vin/{vin}")
+    suspend fun decodeVin(@Path("vin") vin: String): Response<VinDecodeResponse>
 
     // Health
     @GET("health")

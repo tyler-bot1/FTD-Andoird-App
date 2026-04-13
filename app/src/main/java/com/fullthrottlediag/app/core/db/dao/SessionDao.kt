@@ -15,6 +15,12 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Int): SessionEntity?
 
+    @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
+    fun getByIdSync(id: Int): SessionEntity?
+
+    @Query("SELECT * FROM sessions WHERE vehicleVin = :vin AND status = 'complete' ORDER BY completedAt DESC")
+    fun getByVinSync(vin: String): List<SessionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(sessions: List<SessionEntity>)
 

@@ -4,7 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.diagnostics.DiagnosticRuleEngine
+import com.fullthrottlediag.app.core.model.PastRepair
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
+import com.fullthrottlediag.app.core.model.StructuredDiagnosis
+import com.fullthrottlediag.app.core.model.VehicleContext
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.util.FtdResult
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -13,8 +17,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import timber.log.Timber
 import javax.inject.Inject
+
+private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 @HiltViewModel
 class AiAnalysisViewModel @Inject constructor(
@@ -28,6 +35,9 @@ class AiAnalysisViewModel @Inject constructor(
 
     private val _streamedText = MutableStateFlow("")
     val streamedText: StateFlow<String> = _streamedText.asStateFlow()
+
+    private val _diagnosis = MutableStateFlow<StructuredDiagnosis?>(null)
+    val diagnosis: StateFlow<StructuredDiagnosis?> = _diagnosis.asStateFlow()
 
     private val _streaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _streaming.asStateFlow()
@@ -44,11 +54,13 @@ class AiAnalysisViewModel @Inject constructor(
             _streaming.value = true
             _error.value = null
             _streamedText.value = ""
+            _diagnosis.value = null
             try {
                 val req = buildLiveSnapshotRequest()
                 diagRepo.streamAnalysis(sessionId, req).collect { token ->
                     _streamedText.value += token
                 }
+                _diagnosis.value = tryParseStructured(_streamedText.value)
                 when (val r = diagRepo.getSession(sessionId)) {
                     is FtdResult.Success -> Timber.tag("AiAnalysis").i("session refreshed id=$sessionId")
                     is FtdResult.Error -> Timber.tag("AiAnalysis").w("post-stream refresh: ${r.message}")
@@ -67,18 +79,137 @@ class AiAnalysisViewModel @Inject constructor(
         _error.value = null
     }
 
+    private fun tryParseStructured(raw: String): StructuredDiagnosis {
+        val trimmed = raw.trim()
+        val jsonCandidate = if (trimmed.startsWith("{")) {
+            trimmed
+        } else {
+            val start = trimmed.indexOf("```json")
+            val end = trimmed.lastIndexOf("```")
+            if (start >= 0 && end > start) {
+                trimmed.substring(start + 7, end).trim()
+            } else null
+        }
+        if (jsonCandidate != null) {
+            try {
+                return lenientJson.decodeFromString<StructuredDiagnosis>(jsonCandidate)
+                    .copy(rawMarkdown = raw)
+            } catch (e: Exception) {
+                Timber.tag("AiAnalysis").d("Structured parse failed, falling back to markdown: ${e.message}")
+            }
+        }
+        return parseMarkdownHeuristic(raw)
+    }
+
+    private fun parseMarkdownHeuristic(raw: String): StructuredDiagnosis {
+        val lines = raw.lines()
+        val causes = mutableListOf<com.fullthrottlediag.app.core.model.DiagnosisCause>()
+        val steps = mutableListOf<String>()
+        var summary = ""
+
+        lines.forEach { line ->
+            val trimmed = line.trim()
+            val percentMatch = Regex("""(\d{1,3})%""").find(trimmed)
+            if (percentMatch != null && (trimmed.startsWith("-") || trimmed.startsWith("*") || trimmed.matches(Regex("""^\d+\..+""")))) {
+                val desc = trimmed.removePrefix("-").removePrefix("*").replaceFirst(Regex("""^\d+\.\s*"""), "").trim()
+                causes.add(
+                    com.fullthrottlediag.app.core.model.DiagnosisCause(
+                        description = desc,
+                        confidence = percentMatch.groupValues[1].toDouble() / 100.0,
+                    ),
+                )
+            } else if (trimmed.lowercase().startsWith("step") || (trimmed.startsWith("-") && steps.isNotEmpty())) {
+                steps.add(trimmed.removePrefix("-").removePrefix("*").trim())
+            }
+        }
+
+        if (summary.isBlank()) {
+            summary = lines.firstOrNull { it.isNotBlank() && !it.startsWith("#") }?.trim() ?: ""
+        }
+
+        return StructuredDiagnosis(
+            summary = summary,
+            likelyCauses = causes,
+            nextSteps = steps,
+            rawMarkdown = raw,
+        )
+    }
+
     private fun buildLiveSnapshotRequest(): StreamAnalysisRequest {
+        val base = StreamAnalysisRequest()
+
+        val session = runCatching { diagRepo.getCachedSession(sessionId) }.getOrNull()
+        val vehicleContext = session?.let {
+            VehicleContext(
+                make = it.vehicleMake,
+                model = it.vehicleModel,
+                year = it.vehicleYear,
+                vin = it.vehicleVin,
+            )
+        }
+
+        val pastRepairs = session?.vehicleVin?.let { vin ->
+            runCatching {
+                diagRepo.getPastRepairsByVin(vin, sessionId).map { s ->
+                    PastRepair(
+                        sessionTitle = s.title,
+                        repairActions = s.repairActions,
+                        resolved = s.repairResolved ?: false,
+                        notes = s.repairNotes,
+                    )
+                }
+            }.getOrDefault(emptyList())
+        } ?: emptyList()
+
         if (obdService.state.value != ObdBluetoothService.BtState.Connected) {
-            return StreamAnalysisRequest()
+            return base.copy(vehicleContext = vehicleContext, pastRepairs = pastRepairs)
         }
         val frame = obdService.frameFlow.replayCache.lastOrNull()
-            ?: return StreamAnalysisRequest()
+            ?: return base.copy(vehicleContext = vehicleContext)
+
+        val recentFrames = obdService.frameFlow.replayCache
+        val alerts = DiagnosticRuleEngine.evaluate(frame, recentFrames)
+
+        val trends = computeTrends(recentFrames)
+
         return StreamAnalysisRequest(
             currentRpm = frame.rpm,
             currentSpeed = frame.speed,
             currentCoolantTemp = frame.coolantTemp,
             currentVoltage = frame.voltage,
             currentDtcCodes = frame.dtcCodes,
+            sensorTrends = trends,
+            triggeredAlerts = alerts.map { "${it.title}: ${it.message}" },
+            vehicleContext = vehicleContext,
+            pastRepairs = pastRepairs,
         )
+    }
+
+    private fun computeTrends(frames: List<com.fullthrottlediag.app.core.bt.ObdFrame>): Map<String, String> {
+        if (frames.size < 5) return emptyMap()
+        val recent = frames.takeLast(20)
+        val trends = mutableMapOf<String, String>()
+
+        fun trend(label: String, extractor: (com.fullthrottlediag.app.core.bt.ObdFrame) -> Double?) {
+            val values = recent.mapNotNull(extractor)
+            if (values.size < 3) return
+            val first = values.take(values.size / 2).average()
+            val second = values.drop(values.size / 2).average()
+            val diff = second - first
+            trends[label] = when {
+                diff > 2.0 -> "rising"
+                diff < -2.0 -> "falling"
+                else -> "stable"
+            }
+        }
+
+        trend("rpm") { it.rpm }
+        trend("fuelTrim") { it.fuelTrim }
+        trend("coolantTemp") { it.coolantTemp }
+        trend("o2Voltage") { it.o2Voltage }
+        trend("engineLoad") { it.engineLoad }
+        trend("mafRate") { it.mafRate }
+
+        return trends
     }
 }

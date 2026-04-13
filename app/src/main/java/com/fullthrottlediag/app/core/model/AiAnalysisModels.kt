@@ -10,7 +10,46 @@ data class StreamAnalysisRequest(
     val currentCoolantTemp: Double? = null,
     val currentVoltage: Double? = null,
     val currentDtcCodes: List<String> = emptyList(),
+    val sensorTrends: Map<String, String> = emptyMap(),
+    val triggeredAlerts: List<String> = emptyList(),
+    val vehicleContext: VehicleContext? = null,
+    val pastRepairs: List<PastRepair> = emptyList(),
+    /** Tells the backend to append a JSON extraction block so the LLM reliably returns StructuredDiagnosis. */
+    val structured: Boolean = true,
+)
+
+@Serializable
+data class PastRepair(
+    val sessionTitle: String,
+    val repairActions: List<String>,
+    val resolved: Boolean,
+    val notes: String? = null,
+)
+
+@Serializable
+data class VehicleContext(
+    val make: String,
+    val model: String,
+    val year: Int,
+    val vin: String? = null,
 )
 
 @Serializable
 data class StreamToken(val token: String)
+
+// ── Structured Diagnosis Output ──────────────────────────────────────────────
+
+@Serializable
+data class StructuredDiagnosis(
+    val summary: String = "",
+    val urgency: String = "low",
+    val likelyCauses: List<DiagnosisCause> = emptyList(),
+    val nextSteps: List<String> = emptyList(),
+    val rawMarkdown: String? = null,
+)
+
+@Serializable
+data class DiagnosisCause(
+    val description: String,
+    val confidence: Double = 0.0,
+)
