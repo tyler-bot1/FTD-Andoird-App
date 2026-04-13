@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,7 @@ fun DtcScreen(
     onOpenLiveData: () -> Unit,
     viewModel: DtcViewModel = hiltViewModel(),
 ) {
+    TrackScreen("dtc")
     val query by viewModel.query.collectAsState()
     val uiState by viewModel.result.collectAsState()
     val btState by viewModel.bluetoothState.collectAsState()
