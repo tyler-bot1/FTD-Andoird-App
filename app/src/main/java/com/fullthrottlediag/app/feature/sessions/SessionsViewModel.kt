@@ -8,9 +8,12 @@ import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
+import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
+import com.fullthrottlediag.app.core.repository.VinDecodeResult
 import com.fullthrottlediag.app.core.util.FtdResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import timber.log.Timber
 import javax.inject.Inject
@@ -31,6 +35,7 @@ private const val LIVE_DATA_IDLE_COMPLETE_MS = 5 * 60 * 1000L
 class SessionsViewModel @Inject constructor(
     private val diagRepo: DiagnosticRepository,
     private val obdService: ObdBluetoothService,
+    private val nhtsaVinRepository: NhtsaVinRepository,
 ) : ViewModel() {
 
     val sessions: StateFlow<List<DiagnosticSession>> = diagRepo.observeSessions()
@@ -50,6 +55,9 @@ class SessionsViewModel @Inject constructor(
 
     private val _isAnalyzing = MutableStateFlow(false)
     val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
+
+    private val _obdVinState = MutableStateFlow<ObdVinState>(ObdVinState.Idle)
+    val obdVinState: StateFlow<ObdVinState> = _obdVinState.asStateFlow()
 
     private var recordingJob: Job? = null
     /** Fires [completeSessionIfStillActive] after [LIVE_DATA_IDLE_COMPLETE_MS] once recording stops. */
@@ -274,6 +282,43 @@ class SessionsViewModel @Inject constructor(
         }
     }
 
+    fun readVinFromObd() {
+        if (_obdVinState.value is ObdVinState.Scanning) return
+        val currentState = obdService.state.value
+        if (currentState != ObdBluetoothService.BtState.Connected) {
+            _obdVinState.value = ObdVinState.NotConnected
+            return
+        }
+        viewModelScope.launch {
+            _obdVinState.value = ObdVinState.Scanning
+            Timber.tag("VinScan").i("Reading VIN from OBD adapter")
+            val vin = withContext(Dispatchers.IO) { obdService.readVin() }
+            if (vin == null) {
+                Timber.tag("VinScan").w("OBD VIN read returned null — vehicle may not support Mode 09 PID 02")
+                _obdVinState.value = ObdVinState.Error(
+                    "VIN not available from this vehicle. Try the camera scan instead, or enter manually."
+                )
+                return@launch
+            }
+            Timber.tag("VinScan").i("OBD VIN read ok, decoding via NHTSA vin=***${vin.takeLast(4)}")
+            when (val r = nhtsaVinRepository.decodeVin(vin)) {
+                is FtdResult.Success -> {
+                    Timber.tag("VinScan").i("NHTSA decode ok make=${r.data.make} model=${r.data.model} year=${r.data.modelYear}")
+                    _obdVinState.value = ObdVinState.Decoded(r.data)
+                }
+                is FtdResult.Error -> {
+                    Timber.tag("VinScan").w("NHTSA decode failed: ${r.message}")
+                    _obdVinState.value = ObdVinState.Decoded(VinDecodeResult(vin = vin, make = null, model = null, modelYear = null))
+                }
+                else -> _obdVinState.value = ObdVinState.Error("Decode failed. Enter vehicle details manually.")
+            }
+        }
+    }
+
+    fun clearObdVinState() {
+        _obdVinState.value = ObdVinState.Idle
+    }
+
     fun connectObd(deviceAddress: String = "") {
         viewModelScope.launch { obdService.connect(deviceAddress) }
     }
@@ -304,4 +349,12 @@ sealed class SessionsUiState {
     data object Idle    : SessionsUiState()
     data object Loading : SessionsUiState()
     data class  Error(val message: String) : SessionsUiState()
+}
+
+sealed class ObdVinState {
+    data object Idle         : ObdVinState()
+    data object Scanning     : ObdVinState()
+    data object NotConnected : ObdVinState()
+    data class  Decoded(val result: VinDecodeResult) : ObdVinState()
+    data class  Error(val message: String)           : ObdVinState()
 }

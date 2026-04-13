@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,13 +38,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -61,6 +67,7 @@ fun NewSessionScreen(
     onOpenLiveData: () -> Unit,
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
+    TrackScreen("new_session")
     val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var vehicleMake by remember { mutableStateOf("") }
@@ -74,6 +81,22 @@ fun NewSessionScreen(
     val isLoading = uiState is SessionsUiState.Loading
     val obdState by viewModel.obdBluetoothState.collectAsState()
     val obdErr by viewModel.obdConnectError.collectAsState()
+    val obdVinState by viewModel.obdVinState.collectAsState()
+    val isObdVinScanning = obdVinState is ObdVinState.Scanning
+
+    // Auto-fill fields when OBD VIN decode succeeds
+    LaunchedEffect(obdVinState) {
+        val s = obdVinState
+        if (s is ObdVinState.Decoded) {
+            vehicleVin = s.result.vin
+            s.result.make?.let { vehicleMake = it }
+            s.result.model?.let { vehicleModel = it }
+            s.result.modelYear?.let { y ->
+                if (y.length == 4 && y.all { it.isDigit() }) vehicleYear = y
+            }
+            viewModel.clearError()
+        }
+    }
 
     var obdPermissionHint by remember { mutableStateOf<String?>(null) }
     val api31BtPermissions = remember {
@@ -198,14 +221,69 @@ fun NewSessionScreen(
                 onValueChange = {
                     vehicleVin = it.uppercase()
                     viewModel.clearError()
+                    viewModel.clearObdVinState()
                 },
                 label = { Text("VIN (optional)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 trailingIcon = {
-                    IconButton(onClick = { showVinScan = true }) {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = "Scan VIN with camera")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // OBD Auto Scan button
+                        IconButton(
+                            onClick = { viewModel.readVinFromObd() },
+                            enabled = !isObdVinScanning,
+                        ) {
+                            if (isObdVinScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Filled.Memory,
+                                    contentDescription = "Read VIN from OBD adapter",
+                                    tint = if (obdState == ObdBluetoothService.BtState.Connected)
+                                        MaterialTheme.colorScheme.primary
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        // Camera scan button
+                        IconButton(onClick = { showVinScan = true }) {
+                            Icon(Icons.Filled.PhotoCamera, contentDescription = "Scan VIN with camera")
+                        }
+                    }
+                },
+                supportingText = {
+                    when (val s = obdVinState) {
+                        is ObdVinState.NotConnected -> Text(
+                            "Connect OBD adapter first, then tap the chip icon.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                        is ObdVinState.Error -> Text(
+                            s.message,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.error,
+                            ),
+                        )
+                        is ObdVinState.Decoded -> Text(
+                            "VIN read from OBD \u2713",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                        is ObdVinState.Scanning -> Text(
+                            "Reading VIN from ECU…",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                        else -> null
                     }
                 },
             )
