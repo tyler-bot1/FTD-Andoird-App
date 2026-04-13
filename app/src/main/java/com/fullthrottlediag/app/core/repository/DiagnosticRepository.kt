@@ -1,5 +1,6 @@
 package com.fullthrottlediag.app.core.repository
 
+import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.api.FtdApiService
 import com.fullthrottlediag.app.core.db.dao.ReadingDao
 import com.fullthrottlediag.app.core.db.dao.SessionDao
@@ -9,13 +10,23 @@ import com.fullthrottlediag.app.core.model.AddReadingRequest
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
+import com.fullthrottlediag.app.core.model.StreamToken
 import com.fullthrottlediag.app.core.util.FtdResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
-import timber.log.Timber
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import timber.log.Timber
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,6 +35,7 @@ class DiagnosticRepository @Inject constructor(
     private val api: FtdApiService,
     private val sessionDao: SessionDao,
     private val readingDao: ReadingDao,
+    private val okHttpClient: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -119,6 +131,39 @@ class DiagnosticRepository @Inject constructor(
             }
         } catch (e: Exception) {
             FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    /**
+     * SSE stream from [POST /diagnostics/sessions/{id}/analyze/stream].
+     * Each emission is a text token; server ends with `data: [DONE]`.
+     */
+    fun streamAnalysis(sessionId: Int, request: StreamAnalysisRequest): Flow<String> = channelFlow {
+        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/analyze/stream"
+        val bodyJson = json.encodeToString(StreamAnalysisRequest.serializer(), request)
+        val httpReq = Request.Builder()
+            .url(url)
+            .post(bodyJson.toRequestBody("application/json".toMediaType()))
+            .header("Accept", "text/event-stream")
+            .build()
+        withContext(Dispatchers.IO) {
+            okHttpClient.newCall(httpReq).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("Stream failed: HTTP ${response.code}")
+                }
+                val source = response.body?.source()
+                    ?: throw IOException("Empty response body")
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty()) continue
+                    if (data == "[DONE]") break
+                    val token = runCatching { json.decodeFromString<StreamToken>(data).token }.getOrNull()
+                        ?: continue
+                    send(token)
+                }
+            }
         }
     }
 

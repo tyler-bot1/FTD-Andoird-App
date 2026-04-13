@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.fullthrottlediag.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.fullthrottlediag.app"
@@ -18,15 +18,15 @@ android {
         versionCode = 1
         versionName = "1.0.0-native"
 
-        // Inject build-time API base URL — override in local.properties for prod
+        // Inject build-time API base URL — override in gradle.properties for prod
         buildConfigField("String", "API_BASE_URL",
-            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app"}\"")
+            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app/api/"}\"")
 
-        // Observability — OTLP HTTP base (Alloy); override in local.properties if needed
+        // Observability — OTLP HTTP base (Alloy); override in gradle.properties if needed
         buildConfigField("String", "OTEL_ENDPOINT",
             "\"${project.findProperty("OTEL_ENDPOINT") ?: "https://ftd-alloy-production.up.railway.app"}\"")
         buildConfigField("String", "DEVICE_LABEL",
-            "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")  
+            "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")
     }
 
     buildTypes {
@@ -83,6 +83,7 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
+    implementation(libs.markdown.renderer.android)
     implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
 
@@ -108,6 +109,12 @@ dependencies {
 
     // Observability
     implementation(libs.timber)
+
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.mlkit.text.recognition)
 
     testImplementation(libs.junit)
 }

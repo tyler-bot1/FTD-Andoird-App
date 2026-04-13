@@ -8,13 +8,13 @@ object ObdProtocol {
 
     // ── ELM327 init sequence ──────────────────────────────────────────────────
     val INIT_COMMANDS = listOf(
-        "ATZ",      // Reset
+        "ATZ",      // Reset (adapter reboots — needs extra delay before next cmd)
         "ATE0",     // Echo off
         "ATL0",     // Linefeeds off
         "ATS0",     // Spaces off
         "ATH0",     // Headers off
-        "ATSP0",    // Auto-detect protocol
-        "0100",     // Supported PIDs — triggers protocol negotiation
+        "ATSTFF",   // Max OBD response timeout (~1s) so SEARCHING/ECU replies finish before next cmd
+        "ATSP0",    // Auto-detect protocol — first live PID poll negotiates with ECU
     )
 
     // ── Standard poll sequence (mode 01) ─────────────────────────────────────
@@ -32,7 +32,9 @@ object ObdProtocol {
         "0142",  // Control module voltage (battery)
     )
 
-    const val DTC_REQUEST   = "03"    // Mode 03: request stored DTCs
+    const val DTC_REQUEST   = "03"    // Mode 03: stored DTCs
+    const val DTC_PENDING   = "07"    // Mode 07: pending DTCs
+    const val DTC_PERMANENT = "0A"    // Mode 0A: permanent DTCs (OBD2 2010+)
     const val DTC_CLEAR     = "04"    // Mode 04: clear DTCs
 
     // ── Response parsers ─────────────────────────────────────────────────────
@@ -48,98 +50,111 @@ object ObdProtocol {
         } catch (_: Exception) { null }
     }
 
+    /**
+     * ELM often prefixes lines (SEARCHING…, CAN headers, frame indices). Mode 01 positive
+     * responses contain `41` + two-digit PID + payload. Extract that slice before decoding.
+     */
+    private fun bytesMode01Pid(raw: String, pidHex: String): List<Int>? {
+        val pid = pidHex.uppercase().padStart(2, '0')
+        val dataHexLen = when (pid) {
+            "0C", "10", "14", "42" -> 4
+            else -> 2
+        }
+        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
+        if (compact.contains("NODATA")) return null
+        val pattern = Regex("41$pid([0-9A-F]{$dataHexLen})")
+        val m = pattern.find(compact) ?: return null
+        return hexBytes("41$pid${m.groupValues[1]}")
+    }
+
     fun parseRpm(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "0C") ?: return null
         if (bytes.size < 4) return null
         return ((bytes[2] * 256.0) + bytes[3]) / 4.0
     }
 
     fun parseSpeed(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "0D") ?: return null
         if (bytes.size < 3) return null
         return bytes[2].toDouble()
     }
 
     fun parseCoolantTemp(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "05") ?: return null
         if (bytes.size < 3) return null
         return bytes[2].toDouble() - 40
     }
 
-    fun parseIntakeTemp(raw: String): Double? = parseCoolantTemp(raw)  // same formula
+    fun parseIntakeTemp(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "0F") ?: return null
+        if (bytes.size < 3) return null
+        return bytes[2].toDouble() - 40
+    }
 
     fun parseThrottlePos(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "11") ?: return null
         if (bytes.size < 3) return null
         return bytes[2] * 100.0 / 255.0
     }
 
     fun parseMafRate(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "10") ?: return null
         if (bytes.size < 4) return null
         return ((bytes[2] * 256.0) + bytes[3]) / 100.0
     }
 
     fun parseO2Voltage(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "14") ?: return null
         if (bytes.size < 3) return null
         return bytes[2] / 200.0
     }
 
     fun parseFuelTrim(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "06") ?: return null
         if (bytes.size < 3) return null
         return (bytes[2] - 128) * 100.0 / 128.0
     }
 
     fun parseEngineLoad(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "04") ?: return null
         if (bytes.size < 3) return null
         return bytes[2] * 100.0 / 255.0
     }
 
     fun parseFuelPressure(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "0B") ?: return null
         if (bytes.size < 3) return null
-        return bytes[2] * 3.0  // kPa
+        return bytes[2] * 3.0  // kPa (MAP-style PID 0B)
     }
 
     fun parseVoltage(raw: String): Double? {
-        val bytes = hexBytes(clean(raw)) ?: return null
+        val bytes = bytesMode01Pid(raw, "42") ?: return null
         if (bytes.size < 4) return null
         return ((bytes[2] * 256.0) + bytes[3]) / 1000.0
     }
 
     /**
-     * Parse mode-03 DTC response.
-     * Returns list of codes like ["P0301", "C0035"] or empty list.
+     * Parse a DTC mode response (mode 03, 07, or 0A).
+     * Returns codes like ["P0301", "C0035"] or empty list.
+     *
+     * The 2-char mode response byte (43 / 47 / 4A) is skipped automatically.
+     * Each DTC is encoded as two bytes:
+     *   byte1 high nibble → bits[3:2] = system (P/C/B/U), bits[1:0] = first digit
+     *   byte1 low nibble + byte2 → last three digits (hex)
      */
     fun parseDtcs(raw: String): List<String> {
         val c = clean(raw)
-        if (c == "4300" || c.startsWith("NODATA") || c.length < 6) return emptyList()
+        if (c.length < 6 || c.startsWith("NODATA") || c.startsWith("ERROR") || c.startsWith("UNABLE")) return emptyList()
         val dtcs = mutableListOf<String>()
         try {
-            // Skip mode byte "43", then pairs
-            var i = 2
+            var i = 2  // skip 2-char mode response byte (43 / 47 / 4A)
             while (i + 3 < c.length) {
-                val a = c[i].digitToInt(16)
-                val b = c.substring(i + 1, i + 4).toInt(16)
-                if (a == 0 && b == 0) break
-                val prefix = when (a shr 2) {
-                    0    -> "P0"
-                    1    -> "P1"
-                    2    -> "P2"
-                    3    -> "P3"
-                    4    -> "C0"
-                    5    -> "C1"
-                    6    -> "B0"
-                    7    -> "B1"
-                    8    -> "U0"
-                    9    -> "U1"
-                    else -> "P0"
-                }
-                val suffix = String.format("%03X", (a and 0x03) * 256 + b)
-                dtcs.add("$prefix$suffix")
+                val a = c[i].digitToInt(16)             // high nibble of first DTC byte
+                val b = c.substring(i + 1, i + 4).toInt(16) // remaining 3 nibbles
+                if (a == 0 && b == 0) break             // null padding — no more codes
+                val system     = when (a shr 2) { 0 -> "P"; 1 -> "C"; 2 -> "B"; else -> "U" }
+                val firstDigit = a and 0x03
+                dtcs.add("$system$firstDigit${String.format("%03X", b)}")
                 i += 4
             }
         } catch (_: Exception) {}

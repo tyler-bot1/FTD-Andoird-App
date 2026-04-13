@@ -39,6 +39,7 @@ object FtdTelemetry {
     private var logsEndpoint = ""
     private var deviceId     = ""
     private var deviceModel  = ""
+    private var deviceLabel  = ""
     private var appVersion   = ""
     private var enabled      = false
 
@@ -70,12 +71,13 @@ object FtdTelemetry {
             .build()
     }
 
-    fun init(context: Context, endpointBase: String, appVersion: String) {
+    fun init(context: Context, endpointBase: String, appVersion: String, deviceLabel: String = "") {
         if (endpointBase.isBlank()) return
         val base         = endpointBase.trimEnd('/')
         logsEndpoint     = "$base/v1/logs"
         deviceId         = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
         deviceModel      = "${Build.MANUFACTURER} ${Build.MODEL}"
+        this.deviceLabel = deviceLabel
         this.appVersion  = appVersion
         enabled          = true
 
@@ -123,6 +125,7 @@ object FtdTelemetry {
             appVersion   = appVersion,
             deviceId     = deviceId,
             deviceModel  = deviceModel,
+            deviceLabel  = deviceLabel,
             osVersion    = Build.VERSION.RELEASE,
         )
         val lines = batch.map {

@@ -2,6 +2,8 @@ package com.fullthrottlediag.app.feature.dtc
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fullthrottlediag.app.core.bt.DtcReadResult
+import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.repository.DtcRepository
 import com.fullthrottlediag.app.core.util.FtdResult
@@ -15,7 +17,12 @@ import javax.inject.Inject
 @HiltViewModel
 class DtcViewModel @Inject constructor(
     private val dtcRepo: DtcRepository,
+    obdService: ObdBluetoothService,
 ) : ViewModel() {
+
+    /** Live adapter link + last ECU DTC scan (modes 03 / 07 / 0A). */
+    val bluetoothState: StateFlow<ObdBluetoothService.BtState> = obdService.state
+    val dtcReadResult: StateFlow<DtcReadResult> = obdService.dtcResult
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -28,6 +35,14 @@ class DtcViewModel @Inject constructor(
         if (_result.value is DtcUiState.Error || _result.value is DtcUiState.Found) {
             _result.value = DtcUiState.Idle
         }
+    }
+
+    /** Prefill search and run API lookup (definitions + server AI analysis for that code). */
+    fun lookupCode(code: String) {
+        val normalized = code.trim().uppercase()
+        if (normalized.isBlank()) return
+        _query.value = normalized
+        lookup()
     }
 
     fun lookup() {

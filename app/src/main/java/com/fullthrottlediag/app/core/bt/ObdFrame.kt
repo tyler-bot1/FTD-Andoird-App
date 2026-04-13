@@ -1,5 +1,18 @@
 package com.fullthrottlediag.app.core.bt
 
+/**
+ * DTC scan result covering all three OBD2 code categories.
+ * Populated once on adapter connect (not on every poll frame).
+ */
+data class DtcReadResult(
+    val stored:    List<String> = emptyList(),  // Mode 03
+    val pending:   List<String> = emptyList(),  // Mode 07
+    val permanent: List<String> = emptyList(),  // Mode 0A
+) {
+    /** Union of all categories, deduplicated. */
+    val all: List<String> get() = (stored + pending + permanent).distinct()
+}
+
 data class ObdFrame(
     val timestamp: Long = System.currentTimeMillis(),
     val rpm: Double?          = null,

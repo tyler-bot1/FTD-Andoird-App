@@ -11,6 +11,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -19,6 +20,7 @@ import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.ui.components.FtdBottomNavBar
 import com.fullthrottlediag.app.ui.navigation.FtdNavGraph
+import com.fullthrottlediag.app.ui.navigation.NavBadgeViewModel
 import com.fullthrottlediag.app.ui.navigation.Screen
 import com.fullthrottlediag.app.ui.navigation.bottomNavItems
 import com.fullthrottlediag.app.ui.theme.FtdTheme
@@ -61,6 +63,11 @@ private fun FtdApp() {
         val currentRoute    = backstackEntry.value?.destination?.route
         val showBottomNav   = bottomNavItems.any { it.screen.route == currentRoute }
 
+        val activity = LocalContext.current as ComponentActivity
+        val navBadgeViewModel: NavBadgeViewModel = hiltViewModel(activity)
+        val badgeSessions by navBadgeViewModel.sessions.collectAsState()
+        val activeSessionsBadge = badgeSessions.count { it.status != "complete" }
+
         // Track screen transitions for telemetry context
         LaunchedEffect(currentRoute) {
             val screen = currentRoute ?: "unknown"
@@ -71,7 +78,12 @@ private fun FtdApp() {
         if (authChecked) {
             Scaffold(
                 bottomBar = {
-                    if (showBottomNav) FtdBottomNavBar(navController)
+                    if (showBottomNav) {
+                        FtdBottomNavBar(
+                            navController = navController,
+                            sessionsTabBadgeCount = activeSessionsBadge,
+                        )
+                    }
                 }
             ) { innerPadding ->
                 FtdNavGraph(

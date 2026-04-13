@@ -9,6 +9,7 @@ data class OtlpResourceMeta(
     val deviceId: String,
     val deviceModel: String,
     val osVersion: String,
+    val deviceLabel: String,
 )
 
 data class OtlpLogLine(
@@ -29,6 +30,7 @@ object OtlpJsonBuilder {
             append("""{"key":"service.version","value":{"stringValue":"${meta.appVersion.esc()}"}},""")
             append("""{"key":"device.id","value":{"stringValue":"${meta.deviceId.esc()}"}},""")
             append("""{"key":"device.model","value":{"stringValue":"${meta.deviceModel.esc()}"}},""")
+            append("""{"key":"device.label","value":{"stringValue":"${meta.deviceLabel.esc()}"}},""")
             append("""{"key":"os.version","value":{"stringValue":"${meta.osVersion.esc()}"}}""")
         }
 

@@ -18,6 +18,7 @@ class LiveDataViewModel @Inject constructor(
 ) : ViewModel() {
 
     val bluetoothState: StateFlow<ObdBluetoothService.BtState> = obdService.state
+    val connectError: StateFlow<String?> = obdService.lastError
 
     private val _liveFrame = MutableStateFlow<ObdFrame?>(null)
     val liveFrame: StateFlow<ObdFrame?> = _liveFrame.asStateFlow()
@@ -28,6 +29,7 @@ class LiveDataViewModel @Inject constructor(
     private var collectJob: Job? = null
 
     fun connect(deviceAddress: String) {
+        _liveFrame.value = null
         viewModelScope.launch { obdService.connect(deviceAddress) }
         startCollecting()
     }

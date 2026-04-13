@@ -1,7 +1,10 @@
 package com.fullthrottlediag.app.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -10,12 +13,14 @@ import androidx.navigation.navArgument
 import com.fullthrottlediag.app.feature.admin.AdminScreen
 import com.fullthrottlediag.app.feature.auth.LoginScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardScreen
+import com.fullthrottlediag.app.feature.dashboard.DashboardViewModel
 import com.fullthrottlediag.app.feature.dtc.DtcScreen
 import com.fullthrottlediag.app.feature.live.LiveDataScreen
 import com.fullthrottlediag.app.feature.sessions.NewSessionScreen
 import com.fullthrottlediag.app.feature.sessions.SessionDetailScreen
 import com.fullthrottlediag.app.feature.sessions.SessionsScreen
 import com.fullthrottlediag.app.feature.settings.SettingsScreen
+import com.fullthrottlediag.app.feature.ai.AiAnalysisScreen
 import com.fullthrottlediag.app.feature.deepdive.DeepDiveScreen
 
 @Composable
@@ -37,11 +42,25 @@ fun FtdNavGraph(
         }
 
         composable(Screen.Dashboard.route) {
+            val dashboardViewModel = hiltViewModel<DashboardViewModel>()
+            val sessions by dashboardViewModel.sessions.collectAsState()
             DashboardScreen(
-                onNavigateToSessions = { navController.navigate(Screen.Sessions.route) },
-                onNavigateToLive     = { navController.navigate(Screen.LiveData.route) },
-                onNavigateToAdmin    = { navController.navigate(Screen.Admin.route) },
                 onNavigateToNewSession = { navController.navigate(Screen.NewSession.route) },
+                onNavigateToLive       = { navController.navigate(Screen.LiveData.route) },
+                onNavigateToSessions   = { navController.navigate(Screen.Sessions.route) },
+                onNavigateToDtc        = { navController.navigate(Screen.DtcLookup.route) },
+                onNavigateToSettings   = { navController.navigate(Screen.Settings.route) },
+                onNavigateToAdmin      = { navController.navigate(Screen.Admin.route) },
+                onSessionClick         = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
+                onDeepDiveTool = {
+                    val active = sessions.firstOrNull { it.status != "complete" }
+                    if (active != null) {
+                        navController.navigate(Screen.DeepDive.withId(active.id))
+                    } else {
+                        navController.navigate(Screen.Sessions.route)
+                    }
+                },
+                viewModel = dashboardViewModel,
             )
         }
 
@@ -60,7 +79,15 @@ fun FtdNavGraph(
                     }
                 },
                 onBack = { navController.popBackStack() },
+                onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
             )
+        }
+
+        composable(
+            route = Screen.AiAnalysis.route,
+            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
+        ) {
+            AiAnalysisScreen(onBack = { navController.popBackStack() })
         }
 
         composable(
@@ -69,9 +96,11 @@ fun FtdNavGraph(
         ) { backStack ->
             val sessionId = backStack.arguments?.getInt("sessionId") ?: return@composable
             SessionDetailScreen(
-                sessionId    = sessionId,
-                onBack       = { navController.popBackStack() },
-                onDeepDive   = { navController.navigate(Screen.DeepDive.withId(sessionId)) },
+                sessionId = sessionId,
+                onBack = { navController.popBackStack() },
+                onDeepDive = { navController.navigate(Screen.DeepDive.withId(sessionId)) },
+                onAiAnalyze = { navController.navigate(Screen.AiAnalysis.withId(sessionId)) },
+                onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
             )
         }
 
@@ -80,7 +109,9 @@ fun FtdNavGraph(
         }
 
         composable(Screen.DtcLookup.route) {
-            DtcScreen()
+            DtcScreen(
+                onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
+            )
         }
 
         composable(Screen.Settings.route) {
@@ -104,7 +135,8 @@ fun FtdNavGraph(
             val sessionId = backStack.arguments?.getInt("sessionId") ?: return@composable
             DeepDiveScreen(
                 sessionId = sessionId,
-                onBack    = { navController.popBackStack() },
+                onBack = { navController.popBackStack() },
+                onAiAnalyze = { navController.navigate(Screen.AiAnalysis.withId(sessionId)) },
             )
         }
     }

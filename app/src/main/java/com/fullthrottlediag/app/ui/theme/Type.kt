@@ -1,10 +1,31 @@
 package com.fullthrottlediag.app.ui.theme
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+
+/** Monospace + tabular figures for RPM, volts, live PID readouts */
+val FtdNumericStyle = TextStyle(
+    fontFamily      = FontFamily.Monospace,
+    fontFeatureSettings = "tnum",
+)
+
+/**
+ * Uppercase section headers — "ADVANCED TOOLS", "ACTIVE SESSIONS".
+ * Use with `text.uppercase()` in composables.
+ */
+fun ftdSectionHeaderStyle(base: TextStyle): TextStyle = base.copy(
+    fontWeight    = FontWeight.SemiBold,
+    letterSpacing = 1.2.sp,
+)
+
+@Composable
+fun ftdSectionHeaderTextStyle(): TextStyle =
+    ftdSectionHeaderStyle(MaterialTheme.typography.labelLarge)
 
 val FtdTypography = Typography(
     displayLarge  = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold,   fontSize = 32.sp, lineHeight = 40.sp),

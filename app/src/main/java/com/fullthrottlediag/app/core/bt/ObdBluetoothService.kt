@@ -1,7 +1,16 @@
 package com.fullthrottlediag.app.core.bt
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import timber.log.Timber
 import kotlinx.coroutines.Dispatchers
@@ -28,60 +37,165 @@ import javax.inject.Singleton
  * Emits [ObdFrame] objects via [frameFlow] as PIDs are polled.
  */
 @Singleton
-class ObdBluetoothService @Inject constructor() {
+class ObdBluetoothService @Inject constructor(
+    @ApplicationContext private val appContext: Context,
+) {
 
     companion object {
         private const val TAG        = "ObdBt"
         private val SPP_UUID         = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        private const val POLL_DELAY = 250L   // ms between PID polls
-        private const val CMD_TIMEOUT = 2000L // ms
+        private const val POLL_DELAY       = 1200L // ms between full PID sweeps — fast adapters still need ECU time
+        private const val INTER_PID_MS     = 150L  // pause between PID cmds (OBDLink etc. close socket if hammered)
+        private const val CMD_TIMEOUT      = 3500L // ms per OBD/AT command read
+        private const val CMD_TIMEOUT_ATZ  = 6000L // ATZ resets chip; first bytes can be slow
     }
 
-    enum class BtState { Disconnected, Connecting, Connected, Error }
+    enum class BtState {
+        Disconnected,
+        Connecting,    // RFCOMM opening
+        Handshaking,   // Socket up: ELM init + DTC read (no live frames yet)
+        Connected,
+        Error,
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(BtState.Disconnected)
     val state: StateFlow<BtState> = _state.asStateFlow()
 
+    /** Set on connection failure; cleared on successful connect / disconnect. */
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     private val _frameFlow = MutableSharedFlow<ObdFrame>(replay = 1, extraBufferCapacity = 10)
     val frameFlow: SharedFlow<ObdFrame> = _frameFlow.asSharedFlow()
+
+    private val _dtcResult = MutableStateFlow(DtcReadResult())
+    val dtcResult: StateFlow<DtcReadResult> = _dtcResult.asStateFlow()
 
     private var socket: BluetoothSocket? = null
     private var inputStream: InputStream? = null
     private var outputStream: OutputStream? = null
     private var pollJob: Job? = null
 
-    suspend fun connect(deviceAddress: String) = withContext(Dispatchers.IO) {
-        if (_state.value == BtState.Connected || _state.value == BtState.Connecting) return@withContext
-        _state.value = BtState.Connecting
+    private val transportFailLock = Any()
+
+    private fun handleTransportFailure(e: Exception, where: String) {
+        synchronized(transportFailLock) {
+            if (_state.value != BtState.Connected) return
+            Timber.tag(TAG).e(e, "BT transport failed at $where")
+            pollJob?.cancel()
+            closeStreams()
+            _state.value = BtState.Error
+            userVisibleError(
+                "The adapter closed the Bluetooth link (common if PID requests are too fast). " +
+                    "Tap Disconnect, wait a few seconds, then Connect again with the engine running.",
+                e,
+            )
+        }
+    }
+
+    private fun pauseBetweenPids() {
         try {
-            val adapter = BluetoothAdapter.getDefaultAdapter()
-                ?: run { _state.value = BtState.Error; return@withContext }
+            Thread.sleep(INTER_PID_MS)
+        } catch (_: InterruptedException) {
+        }
+    }
 
-            // Use the provided address or the first bonded OBD device
-            val address = deviceAddress.ifBlank {
-                adapter.bondedDevices.firstOrNull {
-                    it.name.contains("OBD", ignoreCase = true) ||
-                    it.name.contains("ELM", ignoreCase = true) ||
-                    it.name.contains("OBDII", ignoreCase = true)
-                }?.address
-            } ?: run { _state.value = BtState.Error; return@withContext }
+    /**
+     * Sets UI error text and emits the same line to Timber → [com.fullthrottlediag.app.core.telemetry.FtdTimberTree]
+     * → Alloy/Loki so support and agents can query Grafana without a device screenshot.
+     */
+    private fun userVisibleError(message: String, throwable: Throwable? = null) {
+        _lastError.value = message
+        if (throwable != null) Timber.tag(TAG).e(throwable, message)
+        else Timber.tag(TAG).e(message)
+    }
 
-            val device = adapter.getRemoteDevice(address)
-            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            adapter.cancelDiscovery()
-            s.connect()
+    suspend fun connect(deviceAddress: String) = withContext(Dispatchers.IO) {
+        if (_state.value == BtState.Connected ||
+            _state.value == BtState.Connecting ||
+            _state.value == BtState.Handshaking
+        ) {
+            return@withContext
+        }
+        _state.value = BtState.Connecting
+        _lastError.value = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothRuntimePermissions()) {
+                userVisibleError(
+                    "This screen needs both Bluetooth connect and scan. Tap Connect and allow all Nearby devices prompts.",
+                )
+                _state.value = BtState.Error
+                return@withContext
+            }
+
+            val adapter = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (adapter == null) {
+                userVisibleError("Bluetooth is not available on this device.")
+                _state.value = BtState.Error
+                return@withContext
+            }
+            if (!adapter.isEnabled) {
+                userVisibleError("Bluetooth is off. Turn it on in Settings, then try again.")
+                _state.value = BtState.Error
+                return@withContext
+            }
+
+            val (address, pickMessage) = pickBondedAdapterAddress(adapter, deviceAddress.trim())
+            if (address == null) {
+                userVisibleError(pickMessage ?: "No suitable paired adapter found.")
+                _state.value = BtState.Error
+                return@withContext
+            }
+
+            val device = try {
+                adapter.getRemoteDevice(address)
+            } catch (e: Exception) {
+                userVisibleError("Invalid Bluetooth address.", e)
+                _state.value = BtState.Error
+                return@withContext
+            }
+
+            val s = openConnectedSocket(adapter, device)
+            if (s == null) {
+                userVisibleError(
+                    "Could not open a serial link to the adapter. On Samsung phones, try unpair/repair the dongle or use an ELM327 SPP adapter.",
+                )
+                _state.value = BtState.Error
+                closeStreams()
+                return@withContext
+            }
+
             socket       = s
             inputStream  = s.inputStream
             outputStream = s.outputStream
-            _state.value = BtState.Connected
-            Timber.tag(TAG).i("BT connected to $address")
+            _state.value = BtState.Handshaking
+            Timber.tag(TAG).i("BT link up, handshaking ELM — $address (${device.name ?: "unknown name"})")
 
             initElm327()
+            fetchDtcs()
+
+            _state.value = BtState.Connected
+            // Snapshot so the grid shows DTCs immediately; live PIDs fill in on next poll ticks
+            _frameFlow.emit(ObdFrame(dtcCodes = _dtcResult.value.all))
+            Timber.tag(TAG).i("ELM handshaking done, starting live poll")
             startPolling()
+        } catch (e: SecurityException) {
+            val sys = e.message?.trim().orEmpty()
+            val full = buildString {
+                if (sys.isNotEmpty()) append(sys)
+                else append("Bluetooth access was blocked by the system.")
+                append(" Open Settings → Apps → Full Throttle")
+                append(" — if you installed the debug APK, open the app whose name ends with (debug) and allow Nearby devices there.")
+            }
+            userVisibleError(full, e)
+            _state.value = BtState.Error
+            closeStreams()
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "BT connection failed to $deviceAddress")
+            val userMsg = e.message?.takeIf { it.isNotBlank() }
+                ?: "Connection failed. Check pairing and that the adapter is in range."
+            userVisibleError(userMsg, e)
             _state.value = BtState.Error
             closeStreams()
         }
@@ -91,13 +205,126 @@ class ObdBluetoothService @Inject constructor() {
         pollJob?.cancel()
         closeStreams()
         _state.value = BtState.Disconnected
+        _lastError.value = null
+        _dtcResult.value = DtcReadResult()
+    }
+
+    private fun hasBluetoothRuntimePermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val connect = ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+        val scan = ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+        return connect && scan
+    }
+
+    /**
+     * Explicit [preferredAddress] from UI wins. Otherwise prefer bonded devices whose name
+     * looks like an OBD dongle. If exactly one device is paired, use it (typical shop setup).
+     * If several are paired and none match, ask the user to reduce pairings or rename the dongle.
+     */
+    @SuppressLint("MissingPermission")
+    private fun pickBondedAdapterAddress(adapter: BluetoothAdapter, preferredAddress: String): Pair<String?, String?> {
+        if (preferredAddress.isNotBlank()) return preferredAddress to null
+
+        val bonded = adapter.bondedDevices
+        if (bonded.isEmpty()) {
+            return null to "No paired Bluetooth devices. Pair your OBD-II adapter in system Bluetooth settings first."
+        }
+
+        val nameHints = listOf(
+            "OBD", "ELM", "VGATE", "VLINK", "ICAR", "OBDII", "OBD2", "VEEPEAK", "CARISTA",
+            "SCAN", "327", "BAFX", "AUTOPHIX", "KONNWEI", "FOXWELL", "ANCEL",
+            "LINK", "BT", "CH340", "HC-05", "HC-06",
+        )
+        val byName = bonded.firstOrNull { d ->
+            val n = d.name.orEmpty()
+            nameHints.any { hint -> n.contains(hint, ignoreCase = true) }
+        }
+        if (byName != null) return byName.address to null
+
+        return when (bonded.size) {
+            1 -> bonded.first().address to null
+            else -> null to
+                "Several devices are paired and none look like an OBD adapter. Unpair extras or rename your dongle to include \"OBD\" or \"ELM\"."
+        }
+    }
+
+    /** Try standard SPP, insecure SPP, then reflected RFCOMM channel 1 (common for ELM327 + Samsung). */
+    @SuppressLint("MissingPermission")
+    private fun openConnectedSocket(adapter: BluetoothAdapter, device: BluetoothDevice): BluetoothSocket? {
+        val candidates = buildSocketCandidates(device)
+        for (s in candidates) {
+            try {
+                adapter.cancelDiscovery()
+                s.connect()
+                return s
+            } catch (e: IOException) {
+                Timber.tag(TAG).w("socket connect failed (${s.javaClass.simpleName}): ${e.message}")
+                try {
+                    s.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return null
+    }
+
+    private fun buildSocketCandidates(device: BluetoothDevice): List<BluetoothSocket> = buildList {
+        runCatching { device.createRfcommSocketToServiceRecord(SPP_UUID) }
+            .onSuccess { add(it) }
+            .onFailure { Timber.tag(TAG).d(it, "createRfcommSocketToServiceRecord") }
+        runCatching { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) }
+            .onSuccess { add(it) }
+            .onFailure { Timber.tag(TAG).d(it, "createInsecureRfcommSocketToServiceRecord") }
+        createReflectRfcommChannel1(device)?.let { add(it) }
+    }
+
+    @Suppress("DiscouragedPrivateApi")
+    private fun createReflectRfcommChannel1(device: BluetoothDevice): BluetoothSocket? =
+        try {
+            val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            m.invoke(device, 1) as BluetoothSocket
+        } catch (e: Exception) {
+            Timber.tag(TAG).d(e, "reflect createRfcommSocket(1)")
+            null
+        }
+
+    /**
+     * Read DTCs from all three OBD2 modes (stored, pending, permanent).
+     * Called once after init — before polling starts — so there is no
+     * concurrent adapter access. Raw responses are logged for diagnostics.
+     */
+    private fun fetchDtcs() {
+        fun readMode(mode: String, label: String): List<String> {
+            return try {
+                val raw = sendCommand(mode, abortLinkOnIo = false) ?: ""
+                Timber.tag(TAG).d("DTC $label raw: '$raw'")
+                val codes = ObdProtocol.parseDtcs(raw)
+                if (codes.isNotEmpty()) Timber.tag(TAG).i("DTC $label codes: $codes")
+                codes
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "DTC $label read failed")
+                emptyList()
+            }
+        }
+
+        val stored    = readMode(ObdProtocol.DTC_REQUEST,   "stored(03)")
+        val pending   = readMode(ObdProtocol.DTC_PENDING,   "pending(07)")
+        val permanent = readMode(ObdProtocol.DTC_PERMANENT, "permanent(0A)")
+
+        _dtcResult.value = DtcReadResult(stored, pending, permanent)
+        Timber.tag(TAG).i(
+            "DTC scan complete — stored=${stored.size} pending=${pending.size} permanent=${permanent.size} all=${_dtcResult.value.all}"
+        )
     }
 
     private fun initElm327() {
         ObdProtocol.INIT_COMMANDS.forEach { cmd ->
             try {
-                sendCommand(cmd)
-                Thread.sleep(200)
+                val timeout = if (cmd == "ATZ") CMD_TIMEOUT_ATZ else CMD_TIMEOUT
+                sendCommand(cmd, timeoutMs = timeout, abortLinkOnIo = false)
+                if (cmd == "ATZ") Thread.sleep(1600) else Thread.sleep(120)
             } catch (_: Exception) {}
         }
     }
@@ -115,24 +342,43 @@ class ObdBluetoothService @Inject constructor() {
 
     private fun pollFrame(): ObdFrame? {
         return try {
-            val rpm          = sendCommand("010C")?.let { ObdProtocol.parseRpm(it) }
-            val speed        = sendCommand("010D")?.let { ObdProtocol.parseSpeed(it) }
-            val coolantTemp  = sendCommand("0105")?.let { ObdProtocol.parseCoolantTemp(it) }
-            val intakeTemp   = sendCommand("010F")?.let { ObdProtocol.parseIntakeTemp(it) }
-            val throttlePos  = sendCommand("0111")?.let { ObdProtocol.parseThrottlePos(it) }
-            val mafRate      = sendCommand("0110")?.let { ObdProtocol.parseMafRate(it) }
-            val o2Voltage    = sendCommand("0114")?.let { ObdProtocol.parseO2Voltage(it) }
-            val fuelTrim     = sendCommand("0106")?.let { ObdProtocol.parseFuelTrim(it) }
-            val engineLoad   = sendCommand("0104")?.let { ObdProtocol.parseEngineLoad(it) }
-            val fuelPressure = sendCommand("010B")?.let { ObdProtocol.parseFuelPressure(it) }
-            val voltage      = sendCommand("0142")?.let { ObdProtocol.parseVoltage(it) }
-            val dtcs         = sendCommand(ObdProtocol.DTC_REQUEST)?.let { ObdProtocol.parseDtcs(it) } ?: emptyList()
+            if (_state.value != BtState.Connected) return null
+
+            fun pollPid(cmd: String, parse: (String) -> Double?): Double? {
+                val raw = sendCommand(cmd, abortLinkOnIo = true) ?: return null
+                val v = parse(raw)
+                pauseBetweenPids()
+                return v
+            }
+
+            val raw010c = sendCommand("010C", abortLinkOnIo = true)
+            val rpm     = raw010c?.let { ObdProtocol.parseRpm(it) }
+            pauseBetweenPids()
+            val speed       = pollPid("010D") { ObdProtocol.parseSpeed(it) }
+            val coolantTemp = pollPid("0105") { ObdProtocol.parseCoolantTemp(it) }
+            val intakeTemp  = pollPid("010F") { ObdProtocol.parseIntakeTemp(it) }
+            val throttlePos = pollPid("0111") { ObdProtocol.parseThrottlePos(it) }
+            val mafRate     = pollPid("0110") { ObdProtocol.parseMafRate(it) }
+            val o2Voltage   = pollPid("0114") { ObdProtocol.parseO2Voltage(it) }
+            val fuelTrim    = pollPid("0106") { ObdProtocol.parseFuelTrim(it) }
+            val engineLoad  = pollPid("0104") { ObdProtocol.parseEngineLoad(it) }
+            val fuelPressure = pollPid("010B") { ObdProtocol.parseFuelPressure(it) }
+            val voltage     = sendCommand("0142", abortLinkOnIo = true)?.let { ObdProtocol.parseVoltage(it) }
+
+            val anyDecoded = listOf(
+                rpm, speed, coolantTemp, intakeTemp, throttlePos, mafRate,
+                o2Voltage, fuelTrim, engineLoad, fuelPressure, voltage,
+            ).any { it != null }
+            if (!anyDecoded && _state.value == BtState.Connected) {
+                val sample = raw010c?.replace("\r", " ")?.take(200).orEmpty()
+                Timber.tag(TAG).i("live PID decode miss; 010C raw='$sample' (LogQL: ObdBt + body=~\"decode miss\")")
+            }
 
             ObdFrame(
                 rpm = rpm, speed = speed, coolantTemp = coolantTemp, intakeTemp = intakeTemp,
                 throttlePos = throttlePos, mafRate = mafRate, o2Voltage = o2Voltage,
                 fuelTrim = fuelTrim, engineLoad = engineLoad, fuelPressure = fuelPressure,
-                voltage = voltage, dtcCodes = dtcs,
+                voltage = voltage, dtcCodes = _dtcResult.value.all,
             )
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "OBD poll failed")
@@ -144,7 +390,11 @@ class ObdBluetoothService @Inject constructor() {
         }
     }
 
-    private fun sendCommand(command: String): String? {
+    private fun sendCommand(
+        command: String,
+        timeoutMs: Long = CMD_TIMEOUT,
+        abortLinkOnIo: Boolean = false,
+    ): String? {
         return try {
             val out = outputStream ?: return null
             val inp = inputStream  ?: return null
@@ -153,16 +403,24 @@ class ObdBluetoothService @Inject constructor() {
 
             val buf = StringBuilder()
             val start = System.currentTimeMillis()
-            while (System.currentTimeMillis() - start < CMD_TIMEOUT) {
-                if (inp.available() > 0) {
-                    val b = inp.read()
-                    if (b == '>'.code) break
-                    buf.append(b.toChar())
+            while (System.currentTimeMillis() - start < timeoutMs) {
+                val ready = inp.available()
+                if (ready > 0) {
+                    repeat(ready) {
+                        val b = inp.read()
+                        if (b < 0) return@repeat
+                        if (b == '>'.code) return buf.toString().trim()
+                        if (b != 0x0D && b != 0x0A) buf.append(b.toChar())
+                    }
                 } else {
                     Thread.sleep(10)
                 }
             }
             buf.toString().trim()
+        } catch (e: IOException) {
+            Timber.tag(TAG).e(e, "sendCommand($command) IO failed")
+            if (abortLinkOnIo) handleTransportFailure(e, command)
+            null
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "sendCommand($command) failed")
             null

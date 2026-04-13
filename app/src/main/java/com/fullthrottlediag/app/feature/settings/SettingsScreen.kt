@@ -1,5 +1,6 @@
 package com.fullthrottlediag.app.feature.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,7 +46,10 @@ fun SettingsScreen(
             user?.let {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors   = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors   = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    border   = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("Account", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
@@ -62,13 +66,18 @@ fun SettingsScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors   = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors   = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                border   = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("App", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
                     Spacer(Modifier.height(8.dp))
                     SettingsRow("Version", BuildConfig.VERSION_NAME)
-                    SettingsRow("API", BuildConfig.API_BASE_URL)
+                    if (BuildConfig.DEBUG) {
+                        SettingsRow("API", BuildConfig.API_BASE_URL)
+                    }
                     SettingsRow("Build", if (BuildConfig.DEBUG) "Debug" else "Release")
                 }
             }

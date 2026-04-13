@@ -20,6 +20,7 @@ class FtdApplication : Application() {
             context      = this,
             endpointBase = BuildConfig.OTEL_ENDPOINT,
             appVersion   = BuildConfig.VERSION_NAME,
+            deviceLabel  = BuildConfig.DEVICE_LABEL,
         )
 
         Timber.tag("App").i("FTD started — version=${BuildConfig.VERSION_NAME} device=${BuildConfig.DEVICE_LABEL}")

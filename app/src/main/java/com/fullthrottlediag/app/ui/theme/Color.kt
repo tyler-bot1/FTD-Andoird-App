@@ -18,6 +18,10 @@ val FtdGray400       = Color(0xFF9A9A9A)
 val FtdGray300       = Color(0xFFB0B0B0)
 val FtdGray100       = Color(0xFFE8E8E8)
 
+// Bordered diagnostic cards (web parity)
+val FtdBorder        = Color(0xFF2A2A2A) // matches FtdGray700 — explicit alias for outlines
+val FtdCardBg        = Color(0xFF141414) // elevated card surface
+
 // Semantic
 val FtdSuccess       = Color(0xFF22C55E)
 val FtdWarning       = Color(0xFFF59E0B)

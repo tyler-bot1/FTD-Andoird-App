@@ -20,7 +20,13 @@ private val FtdDarkColors = darkColorScheme(
     onSurface          = FtdGray100,
     surfaceVariant     = FtdGray800,
     onSurfaceVariant   = FtdGray300,
+    surfaceContainerLowest = FtdGray950,
+    surfaceContainerLow    = FtdCardBg,
+    surfaceContainer       = FtdGray800,
+    surfaceContainerHigh   = FtdGray700,
+    surfaceContainerHighest = FtdGray600,
     outline            = FtdGray600,
+    outlineVariant     = FtdBorder,
     error              = FtdError,
     onError            = FtdGray100,
 )
@@ -36,6 +42,7 @@ private val FtdLightColors = lightColorScheme(
     onBackground       = FtdGray900,
     surface            = FtdSurface,
     onSurface          = FtdGray900,
+    outlineVariant     = FtdGray300,
     error              = FtdError,
     onError            = FtdSurface,
 )
