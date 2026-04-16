@@ -58,6 +58,11 @@ data class LeroyAnalysisState(
     @SerialName("questions_for_technician") val questionsForTechnician: List<TechQuestion> = emptyList(),
     @SerialName("change_log") val changeLog: List<ChangeEntry> = emptyList(),
     @SerialName("user_visible_message") val userVisibleMessage: String = "",
+    // Fault domain classification
+    @SerialName("fault_domain") val faultDomain: String? = null,
+    // Contradictions and gaps
+    @SerialName("contradictory_signals") val contradictorySignals: List<String> = emptyList(),
+    @SerialName("missing_evidence") val missingEvidence: List<String> = emptyList(),
     // Urgency & driveability classification
     val driveability: String? = null,
     val urgency: String? = null,
@@ -81,6 +86,9 @@ data class DiagnosticCauseItem(
     val confidence: Double = 0.0,
     val explanation: String = "",
     @SerialName("supporting_signals") val supportingSignals: List<String> = emptyList(),
+    @SerialName("contradicting_signals") val contradictingSignals: List<String> = emptyList(),
+    @SerialName("what_would_prove") val whatWouldProve: String? = null,
+    @SerialName("what_would_disprove") val whatWouldDisprove: String? = null,
 )
 
 @Serializable
