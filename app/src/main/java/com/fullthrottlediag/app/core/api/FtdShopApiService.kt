@@ -43,6 +43,10 @@ import com.fullthrottlediag.app.core.model.SendNotificationResponse
 import com.fullthrottlediag.app.core.model.DeferredWork
 import com.fullthrottlediag.app.core.model.CreateDeferredWorkRequest
 import com.fullthrottlediag.app.core.model.UpdateDeferredWorkRequest
+import com.fullthrottlediag.app.core.model.Appointment
+import com.fullthrottlediag.app.core.model.AppointmentCalendarDay
+import com.fullthrottlediag.app.core.model.CreateAppointmentRequest
+import com.fullthrottlediag.app.core.model.UpdateAppointmentRequest
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -60,6 +64,7 @@ interface FtdShopApiService {
         @Query("status") status: String? = null,
         @Query("techId") techId: Int? = null,
         @Query("advisorId") advisorId: Int? = null,
+        @Query("sessionId") sessionId: Int? = null,
         @Query("limit") limit: Int? = null,
     ): Response<List<RepairOrderSummary>>
 
@@ -283,6 +288,43 @@ interface FtdShopApiService {
         @Path("id") id: Int,
         @Body body: UpdateDeferredWorkRequest,
     ): Response<DeferredWork>
+
+    // Appointments
+    @GET("appointments")
+    suspend fun getAppointments(
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("status") status: String? = null,
+        @Query("bayNumber") bayNumber: String? = null,
+        @Query("customerId") customerId: Int? = null,
+        @Query("vehicleId") vehicleId: Int? = null,
+        @Query("limit") limit: Int? = null,
+    ): Response<List<Appointment>>
+
+    @GET("appointments/calendar")
+    suspend fun getAppointmentCalendar(
+        @Query("date") date: String,
+    ): Response<AppointmentCalendarDay>
+
+    @POST("appointments")
+    suspend fun createAppointment(@Body body: CreateAppointmentRequest): Response<Appointment>
+
+    @GET("appointments/{id}")
+    suspend fun getAppointment(@Path("id") id: Int): Response<Appointment>
+
+    @PATCH("appointments/{id}")
+    suspend fun updateAppointment(
+        @Path("id") id: Int,
+        @Body body: UpdateAppointmentRequest,
+    ): Response<Appointment>
+
+    @DELETE("appointments/{id}")
+    suspend fun deleteAppointment(@Path("id") id: Int): Response<GenericOkResponse>
+
+    @POST("appointments/{id}/convert-to-ro")
+    suspend fun convertAppointmentToRepairOrder(
+        @Path("id") id: Int,
+    ): Response<com.fullthrottlediag.app.core.model.RepairOrder>
 
     // Health
     @GET("health")

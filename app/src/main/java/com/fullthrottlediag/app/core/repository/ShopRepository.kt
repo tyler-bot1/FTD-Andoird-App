@@ -43,6 +43,10 @@ import com.fullthrottlediag.app.core.model.SendNotificationResponse
 import com.fullthrottlediag.app.core.model.DeferredWork
 import com.fullthrottlediag.app.core.model.CreateDeferredWorkRequest
 import com.fullthrottlediag.app.core.model.UpdateDeferredWorkRequest
+import com.fullthrottlediag.app.core.model.Appointment
+import com.fullthrottlediag.app.core.model.AppointmentCalendarDay
+import com.fullthrottlediag.app.core.model.CreateAppointmentRequest
+import com.fullthrottlediag.app.core.model.UpdateAppointmentRequest
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,10 +66,17 @@ class ShopRepository @Inject constructor(
         status: String? = null,
         techId: Int? = null,
         advisorId: Int? = null,
+        sessionId: Int? = null,
     ): Result<List<RepairOrderSummary>> = runCatching {
-        val res = api.getRepairOrders(status = status, techId = techId, advisorId = advisorId)
+        val res = api.getRepairOrders(status = status, techId = techId, advisorId = advisorId, sessionId = sessionId)
         if (!res.isSuccessful) error("Repair orders load failed: ${res.code()}")
         res.body() ?: emptyList()
+    }
+
+    suspend fun findRepairOrderBySessionId(sessionId: Int): Result<RepairOrderSummary?> = runCatching {
+        val res = api.getRepairOrders(sessionId = sessionId, limit = 1)
+        if (!res.isSuccessful) error("RO lookup failed: ${res.code()}")
+        res.body()?.firstOrNull()
     }
 
     suspend fun createRepairOrder(body: CreateRepairOrderRequest): Result<RepairOrder> = runCatching {
@@ -336,6 +347,58 @@ class ShopRepository @Inject constructor(
     suspend fun updateDeferredWork(id: Int, body: UpdateDeferredWorkRequest): Result<DeferredWork> = runCatching {
         val res = api.updateDeferredWork(id, body)
         if (!res.isSuccessful) error("Update deferred work failed: ${res.code()}")
+        res.body() ?: error("Empty response")
+    }
+
+    // ── Appointments ─────────────────────────────────────────────────────────
+
+    suspend fun getAppointments(
+        from: String? = null,
+        to: String? = null,
+        status: String? = null,
+        customerId: Int? = null,
+        vehicleId: Int? = null,
+    ): Result<List<Appointment>> = runCatching {
+        val res = api.getAppointments(
+            from = from, to = to, status = status,
+            customerId = customerId, vehicleId = vehicleId,
+        )
+        if (!res.isSuccessful) error("Appointments load failed: ${res.code()}")
+        res.body() ?: emptyList()
+    }
+
+    suspend fun getAppointmentCalendar(date: String): Result<AppointmentCalendarDay> = runCatching {
+        val res = api.getAppointmentCalendar(date)
+        if (!res.isSuccessful) error("Calendar load failed: ${res.code()}")
+        res.body() ?: error("Empty response")
+    }
+
+    suspend fun createAppointment(body: CreateAppointmentRequest): Result<Appointment> = runCatching {
+        val res = api.createAppointment(body)
+        if (!res.isSuccessful) error("Create appointment failed: ${res.code()}")
+        res.body() ?: error("Empty response")
+    }
+
+    suspend fun getAppointment(id: Int): Result<Appointment> = runCatching {
+        val res = api.getAppointment(id)
+        if (!res.isSuccessful) error("Appointment load failed: ${res.code()}")
+        res.body() ?: error("Empty response")
+    }
+
+    suspend fun updateAppointment(id: Int, body: UpdateAppointmentRequest): Result<Appointment> = runCatching {
+        val res = api.updateAppointment(id, body)
+        if (!res.isSuccessful) error("Update appointment failed: ${res.code()}")
+        res.body() ?: error("Empty response")
+    }
+
+    suspend fun deleteAppointment(id: Int): Result<Unit> = runCatching {
+        val res = api.deleteAppointment(id)
+        if (!res.isSuccessful && res.code() != 204) error("Delete appointment failed: ${res.code()}")
+    }
+
+    suspend fun convertAppointmentToRepairOrder(id: Int): Result<RepairOrder> = runCatching {
+        val res = api.convertAppointmentToRepairOrder(id)
+        if (!res.isSuccessful) error("Convert to RO failed: ${res.code()}")
         res.body() ?: error("Empty response")
     }
 }

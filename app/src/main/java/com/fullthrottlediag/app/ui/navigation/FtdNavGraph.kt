@@ -31,6 +31,13 @@ import com.fullthrottlediag.app.feature.shop.WorkflowBoardScreen
 import com.fullthrottlediag.app.feature.shop.InspectionScreen
 import com.fullthrottlediag.app.feature.shop.EstimateEditorScreen
 import com.fullthrottlediag.app.feature.shop.InvoiceScreen
+import com.fullthrottlediag.app.feature.shop.CustomersScreen
+import com.fullthrottlediag.app.feature.shop.CustomerDetailScreen
+import com.fullthrottlediag.app.feature.shop.AppointmentCalendarScreen
+import com.fullthrottlediag.app.feature.shop.NewAppointmentScreen
+import com.fullthrottlediag.app.feature.specialty.DynoTuningScreen
+import com.fullthrottlediag.app.feature.specialty.LabScopeScreen
+import com.fullthrottlediag.app.feature.specialty.SpecialtyHubScreen
 import com.fullthrottlediag.app.feature.workflow.WorkflowScreen
 
 @Composable
@@ -105,7 +112,12 @@ fun FtdNavGraph(
             route = Screen.Leroy.route,
             arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
         ) {
-            LeroyScreen(onBack = { navController.popBackStack() })
+            LeroyScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToEstimate = { roId -> navController.navigate(Screen.EstimateEditor.forRo(roId)) },
+                onNavigateToInvoice = { roId -> navController.navigate(Screen.InvoiceDetail.forRo(roId)) },
+                onNavigateToInspection = { roId -> navController.navigate(Screen.InspectionDetail.withRoId(roId)) },
+            )
         }
 
         composable(
@@ -186,6 +198,26 @@ fun FtdNavGraph(
             LeroyChatScreen(onBack = { navController.popBackStack() })
         }
 
+        // ── Specialty tools ───────────────────────────────────────────────────
+        composable(Screen.SpecialtyHub.route) {
+            SpecialtyHubScreen(
+                onNavigateToLabScope = { navController.navigate(Screen.LabScope.route) },
+                onNavigateToDynoTuning = { navController.navigate(Screen.DynoTuning.route) },
+                onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+            )
+        }
+
+        composable(Screen.LabScope.route) {
+            LabScopeScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Screen.DynoTuning.route) {
+            DynoTuningScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+            )
+        }
+
         // ── Shop product routes ─────────────────────────────────────────────
         composable(Screen.WorkflowBoard.route) {
             WorkflowBoardScreen(
@@ -260,6 +292,64 @@ fun FtdNavGraph(
                 repairOrderId = roId,
                 invoiceId = invId,
                 onBack = { navController.popBackStack() },
+            )
+        }
+
+        // ── CRM + Scheduling routes ─────────────────────────────────────────
+        composable(Screen.Customers.route) {
+            CustomersScreen(
+                onOpenCustomer = { id -> navController.navigate(Screen.CustomerDetail.withId(id)) },
+            )
+        }
+
+        composable(
+            route = Screen.CustomerDetail.route,
+            arguments = listOf(navArgument("id") { type = NavType.IntType }),
+        ) {
+            val id = it.arguments?.getInt("id") ?: return@composable
+            CustomerDetailScreen(
+                customerId = id,
+                onBack = { navController.popBackStack() },
+                onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
+                onNewAppointment = { customerId ->
+                    navController.navigate(Screen.NewAppointment.withParams(customerId = customerId))
+                },
+            )
+        }
+
+        composable(Screen.AppointmentCalendar.route) {
+            AppointmentCalendarScreen(
+                onBack = { navController.popBackStack() },
+                onNewAppointment = { iso ->
+                    navController.navigate(Screen.NewAppointment.withParams(isoDate = iso))
+                },
+                onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
+            )
+        }
+
+        composable(
+            route = Screen.NewAppointment.route,
+            arguments = listOf(
+                navArgument("date") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("customerId") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                },
+            ),
+        ) {
+            val date = it.arguments?.getString("date")
+            val customerId = it.arguments?.getInt("customerId")?.takeIf { v -> v > 0 }
+            NewAppointmentScreen(
+                initialDate = date,
+                preselectedCustomerId = customerId,
+                onBack = { navController.popBackStack() },
+                onCreated = { _ ->
+                    navController.popBackStack()
+                },
             )
         }
 

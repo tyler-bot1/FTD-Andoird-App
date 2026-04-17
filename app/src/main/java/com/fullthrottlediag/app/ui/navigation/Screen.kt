@@ -2,10 +2,13 @@ package com.fullthrottlediag.app.ui.navigation
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -29,6 +32,9 @@ sealed class Screen(val route: String) {
     data object Workflow     : Screen("workflow")
     data object DiagnosticHub : Screen("diagnostic_hub")
     data object DtcLookup   : Screen("dtc")
+    data object SpecialtyHub : Screen("specialty_hub")
+    data object LabScope     : Screen("lab_scope")
+    data object DynoTuning   : Screen("dyno_tuning")
     data object Settings    : Screen("settings")
     data object Admin       : Screen("admin")
 
@@ -54,6 +60,23 @@ sealed class Screen(val route: String) {
         fun forRo(roId: Int) = "shop/invoices/$roId"
         fun forInvoice(roId: Int, invoiceId: Int) = "shop/invoices/$roId?invoiceId=$invoiceId"
     }
+
+    // ── CRM + Scheduling ────────────────────────────────────────────────────
+    data object Customers : Screen("shop/customers")
+    data object CustomerDetail : Screen("shop/customers/{id}") {
+        fun withId(id: Int) = "shop/customers/$id"
+    }
+    data object AppointmentCalendar : Screen("shop/appointments")
+    data object NewAppointment : Screen("shop/appointments/new?date={date}&customerId={customerId}") {
+        fun withParams(isoDate: String? = null, customerId: Int? = null): String {
+            val params = buildList {
+                isoDate?.let { add("date=$it") }
+                customerId?.let { add("customerId=$it") }
+            }
+            val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+            return "shop/appointments/new$qs"
+        }
+    }
 }
 
 data class BottomNavItem(
@@ -70,6 +93,7 @@ val bottomNavItems = listOf(
     BottomNavItem(Screen.Sessions,  Icons.Filled.History,  "Sessions"),
     BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
     BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"Codes"),
+    BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
     BottomNavItem(Screen.Settings,  Icons.Filled.Settings, "Settings"),
 )
 
@@ -87,14 +111,18 @@ fun bottomNavItemsFor(features: ShopFeatures): List<BottomNavItem> {
         shop && scanner -> listOf(
             BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
             BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
+            BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, "Schedule"),
+            BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
             BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
-            BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
+            BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
             BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
         )
         shop -> listOf(
             BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
             BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
-            BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport, "Codes"),
+            BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, "Schedule"),
+            BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
+            BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
             BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
             BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
         )

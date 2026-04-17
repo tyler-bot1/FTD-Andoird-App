@@ -291,6 +291,7 @@ data class RepairOrderDetail(
     val authorizations: List<AuthorizationSummary> = emptyList(),
     val notificationHistory: List<NotificationLogEntry> = emptyList(),
     val deferredWork: List<DeferredWork> = emptyList(),
+    val aiConclusion: AiConclusion? = null,
 )
 
 // ── Findings ────────────────────────────────────────────────────────────────
@@ -397,4 +398,109 @@ data class CustomerHistoryResponse(
     val customer: Customer,
     val orders: List<RepairOrderSummary> = emptyList(),
     val totalVisits: Int = 0,
+)
+
+// ── AI Conclusion (embedded in RO detail response) ──────────────────────────
+
+@Serializable
+data class AiConclusion(
+    val summary: String = "",
+    val customerSummary: String? = null,
+    val urgency: String? = null,
+    val driveability: String? = null,
+    val safetyRisk: Boolean = false,
+    val safetyNotes: String? = null,
+    val consequenceIfIgnored: String? = null,
+    val confidence: Double = 0.0,
+    val rawMarkdown: String? = null,
+)
+
+// ── Appointments ────────────────────────────────────────────────────────────
+
+object AppointmentStatus {
+    const val SCHEDULED = "scheduled"
+    const val CONFIRMED = "confirmed"
+    const val ARRIVED = "arrived"
+    const val IN_SERVICE = "in_service"
+    const val COMPLETED = "completed"
+    const val CANCELLED = "cancelled"
+    const val NO_SHOW = "no_show"
+
+    fun displayName(status: String): String = when (status) {
+        SCHEDULED -> "Scheduled"
+        CONFIRMED -> "Confirmed"
+        ARRIVED -> "Arrived"
+        IN_SERVICE -> "In Service"
+        COMPLETED -> "Completed"
+        CANCELLED -> "Cancelled"
+        NO_SHOW -> "No Show"
+        else -> status.replace("_", " ").replaceFirstChar { it.uppercase() }
+    }
+}
+
+@Serializable
+data class Appointment(
+    val id: Int,
+    val shopId: Int,
+    val customerId: Int? = null,
+    val vehicleId: Int? = null,
+    val repairOrderId: Int? = null,
+    val scheduledAt: String,
+    val durationMinutes: Int = 60,
+    val bayNumber: String? = null,
+    val serviceType: String? = null,
+    val notes: String? = null,
+    val status: String = AppointmentStatus.SCHEDULED,
+    val isWaiter: Boolean = false,
+    val reminderSentAt: String? = null,
+    val createdBy: Int? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+    // Joined display fields
+    val customerFirstName: String? = null,
+    val customerLastName: String? = null,
+    val customerPhone: String? = null,
+    val vehicleYear: Int? = null,
+    val vehicleMake: String? = null,
+    val vehicleModel: String? = null,
+) {
+    val customerLabel: String
+        get() = listOfNotNull(customerFirstName, customerLastName).joinToString(" ").trim().ifEmpty { "Walk-in" }
+    val vehicleLabel: String
+        get() = listOfNotNull(vehicleYear?.toString(), vehicleMake, vehicleModel).joinToString(" ").trim().ifEmpty { "No vehicle" }
+}
+
+@Serializable
+data class CreateAppointmentRequest(
+    val customerId: Int? = null,
+    val customer: InlineCustomer? = null,
+    val vehicleId: Int? = null,
+    val vehicle: InlineVehicle? = null,
+    val scheduledAt: String,
+    val durationMinutes: Int = 60,
+    val bayNumber: String? = null,
+    val serviceType: String? = null,
+    val notes: String? = null,
+    val isWaiter: Boolean = false,
+)
+
+@Serializable
+data class UpdateAppointmentRequest(
+    val customerId: Int? = null,
+    val vehicleId: Int? = null,
+    val scheduledAt: String? = null,
+    val durationMinutes: Int? = null,
+    val bayNumber: String? = null,
+    val serviceType: String? = null,
+    val notes: String? = null,
+    val status: String? = null,
+    val isWaiter: Boolean? = null,
+)
+
+@Serializable
+data class AppointmentCalendarDay(
+    val date: String,
+    val bays: List<String>,
+    val byBay: Map<String, List<Appointment>>,
+    val unassigned: List<Appointment>,
 )
