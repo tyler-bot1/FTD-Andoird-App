@@ -2,6 +2,7 @@ package com.fullthrottlediag.app.feature.sessions
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SmartToy
+
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -56,6 +58,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -329,14 +333,13 @@ private fun SessionListItem(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Icon(
-                                    Icons.Filled.SmartToy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(10.dp),
-                                    tint = FtdSparkline,
+                                Image(
+                                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                                    contentDescription = "Leroy analysis",
+                                    modifier = Modifier.size(12.dp).clip(CircleShape),
                                 )
                                 Text(
-                                    "AI",
+                                    "Analyzed",
                                     style = FtdHudTileLabel.copy(
                                         color = FtdSparkline,
                                         fontWeight = FontWeight.Bold,

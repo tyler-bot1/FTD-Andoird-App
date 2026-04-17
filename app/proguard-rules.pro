@@ -36,3 +36,8 @@
 # Kotlin coroutines
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+
+# ElevenLabs Conversational AI SDK + LiveKit (WebRTC)
+-keep class io.elevenlabs.** { *; }
+-keep class io.livekit.** { *; }
+-keepattributes *Annotation*

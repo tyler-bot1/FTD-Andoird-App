@@ -12,6 +12,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.fullthrottlediag.app.feature.admin.AdminScreen
+import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.feature.auth.LoginScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardViewModel
@@ -24,6 +25,12 @@ import com.fullthrottlediag.app.feature.settings.SettingsScreen
 import com.fullthrottlediag.app.feature.hub.DiagnosticHubScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyChatScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyScreen
+import com.fullthrottlediag.app.feature.shop.NewRepairOrderScreen
+import com.fullthrottlediag.app.feature.shop.RepairOrderDetailScreen
+import com.fullthrottlediag.app.feature.shop.WorkflowBoardScreen
+import com.fullthrottlediag.app.feature.shop.InspectionScreen
+import com.fullthrottlediag.app.feature.shop.EstimateEditorScreen
+import com.fullthrottlediag.app.feature.shop.InvoiceScreen
 import com.fullthrottlediag.app.feature.workflow.WorkflowScreen
 
 @Composable
@@ -35,9 +42,16 @@ fun FtdNavGraph(
     NavHost(navController = navController, startDestination = startDestination, modifier = modifier) {
 
         composable(Screen.Login.route) {
+            val authVm: AuthViewModel = hiltViewModel()
+            val user by authVm.currentUser.collectAsState()
             LoginScreen(
                 onLoginSuccess = {
-                    navController.navigate(Screen.DiagnosticHub.route) {
+                    val landing = if (user?.shopFeatures?.shop_enabled == true) {
+                        Screen.WorkflowBoard.route
+                    } else {
+                        Screen.DiagnosticHub.route
+                    }
+                    navController.navigate(landing) {
                         popUpTo(Screen.Login.route) { inclusive = true }
                     }
                 }
@@ -170,6 +184,83 @@ fun FtdNavGraph(
             ),
         ) {
             LeroyChatScreen(onBack = { navController.popBackStack() })
+        }
+
+        // ── Shop product routes ─────────────────────────────────────────────
+        composable(Screen.WorkflowBoard.route) {
+            WorkflowBoardScreen(
+                onOpenRepairOrder = { id -> navController.navigate(Screen.RepairOrderDetail.withId(id)) },
+                onNewRepairOrder = { navController.navigate(Screen.NewRepairOrder.route) },
+            )
+        }
+
+        composable(Screen.NewRepairOrder.route) {
+            NewRepairOrderScreen(
+                onBack = { navController.popBackStack() },
+                onCreated = { id ->
+                    navController.navigate(Screen.RepairOrderDetail.withId(id)) {
+                        popUpTo(Screen.NewRepairOrder.route) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable(
+            route = Screen.RepairOrderDetail.route,
+            arguments = listOf(navArgument("id") { type = NavType.IntType }),
+        ) {
+            val id = it.arguments?.getInt("id") ?: return@composable
+            RepairOrderDetailScreen(
+                repairOrderId = id,
+                onBack = { navController.popBackStack() },
+                onOpenSession = { sessionId -> navController.navigate(Screen.SessionDetail.withId(sessionId)) },
+                onStartInspection = { roId -> navController.navigate(Screen.InspectionDetail.withRoId(roId)) },
+                onCreateEstimate = { roId -> navController.navigate(Screen.EstimateEditor.forRo(roId)) },
+                onCreateInvoice = { roId -> navController.navigate(Screen.InvoiceDetail.forRo(roId)) },
+            )
+        }
+
+        composable(
+            route = Screen.InspectionDetail.route,
+            arguments = listOf(navArgument("roId") { type = NavType.IntType }),
+        ) {
+            val roId = it.arguments?.getInt("roId") ?: return@composable
+            InspectionScreen(
+                repairOrderId = roId,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = Screen.EstimateEditor.route,
+            arguments = listOf(
+                navArgument("roId") { type = NavType.IntType },
+                navArgument("estimateId") { type = NavType.IntType; defaultValue = -1 },
+            ),
+        ) {
+            val roId = it.arguments?.getInt("roId") ?: return@composable
+            val estId = it.arguments?.getInt("estimateId")?.takeIf { v -> v > 0 }
+            EstimateEditorScreen(
+                repairOrderId = roId,
+                estimateId = estId,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = Screen.InvoiceDetail.route,
+            arguments = listOf(
+                navArgument("roId") { type = NavType.IntType },
+                navArgument("invoiceId") { type = NavType.IntType; defaultValue = -1 },
+            ),
+        ) {
+            val roId = it.arguments?.getInt("roId") ?: return@composable
+            val invId = it.arguments?.getInt("invoiceId")?.takeIf { v -> v > 0 }
+            InvoiceScreen(
+                repairOrderId = roId,
+                invoiceId = invId,
+                onBack = { navController.popBackStack() },
+            )
         }
 
     }

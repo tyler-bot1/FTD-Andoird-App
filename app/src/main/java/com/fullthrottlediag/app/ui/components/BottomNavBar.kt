@@ -22,8 +22,9 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.fullthrottlediag.app.BuildConfig
+import com.fullthrottlediag.app.core.model.ShopFeatures
 import com.fullthrottlediag.app.ui.navigation.Screen
-import com.fullthrottlediag.app.ui.navigation.bottomNavItems
+import com.fullthrottlediag.app.ui.navigation.bottomNavItemsFor
 import com.fullthrottlediag.app.ui.theme.FtdCyan
 import com.fullthrottlediag.app.ui.theme.FtdGray400
 import com.fullthrottlediag.app.ui.theme.FtdGray900
@@ -34,16 +35,18 @@ import com.fullthrottlediag.app.ui.theme.FtdGray950
 fun FtdBottomNavBar(
     navController: NavController,
     sessionsTabBadgeCount: Int = 0,
+    shopFeatures: ShopFeatures = ShopFeatures(),
 ) {
     val backstackEntry = navController.currentBackStackEntryAsState()
     val currentRoute   = backstackEntry.value?.destination?.route
+    val items = bottomNavItemsFor(shopFeatures)
 
     Column {
         NavigationBar(
             tonalElevation = 0.dp,
             containerColor = FtdGray900,
         ) {
-            bottomNavItems.forEach { item ->
+            items.forEach { item ->
                 val selected = currentRoute == item.screen.route
                 val showSessionsBadge = item.screen == Screen.Sessions && sessionsTabBadgeCount > 0
                 NavigationBarItem(

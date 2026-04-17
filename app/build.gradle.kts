@@ -30,6 +30,10 @@ android {
         buildConfigField("String", "API_BASE_URL",
             "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app/api/"}\"")
 
+        // Shop CRM service — separate Railway backend
+        buildConfigField("String", "SHOP_API_BASE_URL",
+            "\"${project.findProperty("SHOP_API_BASE_URL") ?: "https://ftd-shop-service-dev.up.railway.app/api/"}\"")
+
         // Observability — OTLP HTTP base (Alloy); override in gradle.properties if needed
         buildConfigField("String", "OTEL_ENDPOINT",
             "\"${project.findProperty("OTEL_ENDPOINT") ?: "https://ftd-alloy-production.up.railway.app"}\"")
@@ -127,6 +131,9 @@ dependencies {
     implementation(libs.camera.view)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.barcode.scanning)
+
+    // ElevenLabs Conversational AI — voice agent (WebRTC-based, handles STT + TTS)
+    implementation("io.elevenlabs:elevenlabs-android:0.7.2")
 
     testImplementation(libs.junit)
 }

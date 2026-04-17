@@ -95,9 +95,11 @@ class LeroyViewModel @Inject constructor(
     private val _progressMessages = MutableStateFlow<List<String>>(emptyList())
     val progressMessages: StateFlow<List<String>> = _progressMessages.asStateFlow()
 
-    /** Streaming LLM reasoning tokens — raw text appended as thinking events arrive. */
+    /** Streaming LLM reasoning tokens — formatted for display as thinking events arrive. */
     private val _thinkingStream = MutableStateFlow("")
     val thinkingStream: StateFlow<String> = _thinkingStream.asStateFlow()
+
+    private val _rawThinkingBuffer = StringBuilder()
 
     private var leroyId: String? = null
     private var streamJob: Job? = null
@@ -137,6 +139,21 @@ class LeroyViewModel @Inject constructor(
                                     _priorMessages.value = msgResult.data
                                     // Pre-populate conversation log with prior messages
                                     for (msg in msgResult.data) {
+                                        // Thinking tokens are raw LLM output — display as collapsible
+                                        // internal reasoning entry so technicians can inspect Leroy's logic
+                                        if (msg.eventType == "thinking") {
+                                            val truncated = if (msg.content.length > 3000)
+                                                msg.content.take(3000) + "\n…[truncated]"
+                                            else msg.content
+                                            conversationLog.add(
+                                                ConversationEntry(
+                                                    ConversationIcon.PROGRESS,
+                                                    "🧠 Leroy's reasoning:\n$truncated",
+                                                    isInternal = true,
+                                                ),
+                                            )
+                                            continue
+                                        }
                                         val icon = when (msg.role) {
                                             "technician" -> ConversationIcon.INFO
                                             "system" -> ConversationIcon.ERROR
@@ -193,7 +210,10 @@ class LeroyViewModel @Inject constructor(
             conversationLog.clear()
         }
         _progressMessages.value = if (isContinuation) listOf("Continuing analysis…") else emptyList()
-        if (!isContinuation) _thinkingStream.value = ""
+        if (!isContinuation) {
+            _thinkingStream.value = ""
+            _rawThinkingBuffer.clear()
+        }
 
         workflowManager.notifyAiAnalysisStarted()
 
@@ -365,7 +385,8 @@ class LeroyViewModel @Inject constructor(
                 "thinking" -> {
                     val text = obj["thinking_text"]?.jsonPrimitive?.contentOrNull ?: ""
                     if (text.isNotEmpty()) {
-                        _thinkingStream.update { it + text }
+                        _rawThinkingBuffer.append(text)
+                        _thinkingStream.value = formatThinkingForDisplay(_rawThinkingBuffer.toString())
                     }
                 }
                 "analysis_update" -> {
@@ -498,6 +519,39 @@ class LeroyViewModel @Inject constructor(
             r.isBlank() -> return ""
             else -> if (r.endsWith("…") || r.endsWith("...")) r else "$r…"
         }
+    }
+
+    /**
+     * Formats raw LLM thinking tokens for display.  When the LLM is producing
+     * JSON, strips structural syntax and extracts just the human-readable
+     * values so the ThinkingStrip shows clean text instead of raw JSON.
+     */
+    private fun formatThinkingForDisplay(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+
+        val looksLikeJson = trimmed.startsWith("{") || trimmed.startsWith("[") ||
+            trimmed.startsWith("```json") || trimmed.contains("\":")
+
+        if (!looksLikeJson) return trimmed
+
+        return trimmed
+            .replace("```json", "")
+            .replace("```", "")
+            .replace(Regex("""[\{\}\[\]]"""), "")
+            .replace(Regex(""""(\w[\w_]*)"\s*:\s*""")) { match ->
+                val key = match.groupValues[1]
+                    .replace("_", " ")
+                    .replaceFirstChar { it.uppercase() }
+                "$key: "
+            }
+            .replace(Regex("""^"|"$"""), "")
+            .replace(Regex(""",\s*$""", RegexOption.MULTILINE), "")
+            .replace(Regex("""(?m)^\s*"([^"]*?)"\s*$""")) { it.groupValues[1] }
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
     }
 
     private fun addProgressMessage(raw: String) {

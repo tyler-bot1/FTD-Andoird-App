@@ -191,6 +191,7 @@ data class LeroyStartRequest(
     @SerialName("max_questions") val maxQuestions: Int? = null,
     val customerConcern: String? = null,
     val continuationContext: String? = null,
+    @SerialName("chat_mode") val chatMode: Boolean = false,
 )
 
 @Serializable

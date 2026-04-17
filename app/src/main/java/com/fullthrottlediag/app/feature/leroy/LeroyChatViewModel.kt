@@ -13,7 +13,7 @@ import com.fullthrottlediag.app.core.model.LeroyResponseType
 import com.fullthrottlediag.app.core.model.LeroyStartRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.LeroyStreamRepository
-import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.voice.VoiceCallManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +54,7 @@ class LeroyChatViewModel @Inject constructor(
     private val repository: DiagnosticRepository,
     private val leroyRepository: LeroyStreamRepository,
     private val obdService: ObdBluetoothService,
+    val voiceCallManager: VoiceCallManager,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -285,6 +286,7 @@ class LeroyChatViewModel @Inject constructor(
             customerConcern = concern,
             diagnosticFacts = listOf("Technician question: $concern"),
             continuationContext = concern,
+            chatMode = true,
         )
     }
 

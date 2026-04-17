@@ -3,10 +3,13 @@ package com.fullthrottlediag.app.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.fullthrottlediag.app.core.model.ShopFeatures
 
 sealed class Screen(val route: String) {
     // Auth
@@ -33,6 +36,24 @@ sealed class Screen(val route: String) {
         fun withSessionId(id: Int) = "leroy/chat?sessionId=$id"
         fun noSession() = "leroy/chat"
     }
+
+    // ── Shop product screens ────────────────────────────────────────────────
+    data object WorkflowBoard : Screen("shop/board")
+    data object NewRepairOrder : Screen("shop/repair-orders/new")
+    data object RepairOrderDetail : Screen("shop/repair-orders/{id}") {
+        fun withId(id: Int) = "shop/repair-orders/$id"
+    }
+    data object InspectionDetail : Screen("shop/inspections/{roId}") {
+        fun withRoId(roId: Int) = "shop/inspections/$roId"
+    }
+    data object EstimateEditor : Screen("shop/estimates/{roId}?estimateId={estimateId}") {
+        fun forRo(roId: Int) = "shop/estimates/$roId"
+        fun forEstimate(roId: Int, estimateId: Int) = "shop/estimates/$roId?estimateId=$estimateId"
+    }
+    data object InvoiceDetail : Screen("shop/invoices/{roId}?invoiceId={invoiceId}") {
+        fun forRo(roId: Int) = "shop/invoices/$roId"
+        fun forInvoice(roId: Int, invoiceId: Int) = "shop/invoices/$roId?invoiceId=$invoiceId"
+    }
 }
 
 data class BottomNavItem(
@@ -41,6 +62,9 @@ data class BottomNavItem(
     val label: String,
 )
 
+/**
+ * Static list — used only as a fallback. Real apps should pull from [bottomNavItemsFor].
+ */
 val bottomNavItems = listOf(
     BottomNavItem(Screen.Dashboard, Icons.Filled.Home,     "Home"),
     BottomNavItem(Screen.Sessions,  Icons.Filled.History,  "Sessions"),
@@ -48,3 +72,32 @@ val bottomNavItems = listOf(
     BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"Codes"),
     BottomNavItem(Screen.Settings,  Icons.Filled.Settings, "Settings"),
 )
+
+/**
+ * Return the appropriate bottom-nav tabs based on the caller's product mode.
+ *
+ * - Scanner only: Home, Sessions, Scan, Codes, Settings (the classic view)
+ * - Shop only:    Home, Board, Customers, Sessions, Settings (shop workflow only)
+ * - Combined:     Home, Board, Scan, Sessions, Settings (combined: board is entry, scan still present)
+ */
+fun bottomNavItemsFor(features: ShopFeatures): List<BottomNavItem> {
+    val scanner = features.scanner_enabled
+    val shop = features.shop_enabled
+    return when {
+        shop && scanner -> listOf(
+            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
+            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
+            BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
+            BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
+            BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
+        )
+        shop -> listOf(
+            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
+            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
+            BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport, "Codes"),
+            BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
+            BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
+        )
+        else -> bottomNavItems // scanner-only or unknown — classic
+    }
+}

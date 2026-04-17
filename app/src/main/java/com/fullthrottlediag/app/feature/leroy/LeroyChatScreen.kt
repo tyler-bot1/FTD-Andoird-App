@@ -48,8 +48,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -59,9 +61,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,6 +91,7 @@ import com.fullthrottlediag.app.R
 import com.fullthrottlediag.app.core.model.LeroyEvent
 import com.fullthrottlediag.app.core.model.LeroyQuestionOption
 import com.fullthrottlediag.app.core.model.LeroyResponseType
+import com.fullthrottlediag.app.core.voice.VoiceCallState
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,7 +102,18 @@ fun LeroyChatScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val thinkingText by viewModel.thinkingText.collectAsState()
+    val voiceManager = viewModel.voiceCallManager
+    val voiceState by voiceManager.state.collectAsState()
+    val voiceError by voiceManager.error.collectAsState()
+    val voiceTranscript by voiceManager.transcript.collectAsState()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(voiceError) {
+        val err = voiceError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(err)
+        voiceManager.clearError()
+    }
 
     var isListening by remember { mutableStateOf(false) }
     var voiceText by remember { mutableStateOf("") }
@@ -144,6 +162,15 @@ fun LeroyChatScreen(
     }
 
     Scaffold(
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -168,6 +195,31 @@ fun LeroyChatScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    val isVoiceActive = voiceState != VoiceCallState.IDLE && voiceState != VoiceCallState.ERROR
+                    IconButton(
+                        onClick = {
+                            if (!hasAudioPermission.value) {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else if (isVoiceActive) {
+                                voiceManager.endCall()
+                            } else {
+                                voiceManager.startCall(context)
+                            }
+                        },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (isVoiceActive) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                            else Color.Transparent,
+                        ),
+                    ) {
+                        Icon(
+                            if (isVoiceActive) Icons.Filled.CallEnd else Icons.Filled.Phone,
+                            contentDescription = if (isVoiceActive) "End voice call" else "Start voice call",
+                            tint = if (isVoiceActive) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 },
             )
@@ -198,15 +250,165 @@ fun LeroyChatScreen(
         },
     ) { padding ->
         val active = uiState as? ChatUiState.Active
-        val messageList = active?.messages ?: emptyList()
+        val chatMessages = active?.messages ?: emptyList()
         val isStreaming = active?.isStreaming == true
 
-        ChatMessageList(
-            messages = messageList,
-            isStreaming = isStreaming,
-            thinkingText = thinkingText,
-            modifier = Modifier.fillMaxSize().padding(padding),
-        )
+        val voiceMessages = voiceTranscript.map { vt ->
+            ChatMessage(
+                id = vt.id,
+                role = if (vt.role == "system") "leroy" else vt.role,
+                text = vt.text,
+            )
+        }
+
+        val allMessages = if (voiceMessages.isNotEmpty() && chatMessages.isEmpty()) {
+            voiceMessages
+        } else if (voiceMessages.isNotEmpty()) {
+            chatMessages + voiceMessages
+        } else {
+            chatMessages
+        }
+
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ChatMessageList(
+                messages = allMessages,
+                isStreaming = isStreaming,
+                thinkingText = thinkingText,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            // Voice overlay — shown when a voice call is active (only on the chat screen)
+            AnimatedVisibility(
+                visible = voiceState != VoiceCallState.IDLE && voiceState != VoiceCallState.ERROR,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                VoiceCallOverlay(
+                    voiceState = voiceState,
+                    onEndCall = { voiceManager.endCall() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceCallOverlay(
+    voiceState: VoiceCallState,
+    onEndCall: () -> Unit,
+) {
+    val isSpeaking = voiceState == VoiceCallState.SPEAKING
+    val FtdCyan = Color(0xFF00BCD4)
+
+    val pulse = rememberInfiniteTransition(label = "voice-pulse")
+    val outerScale by pulse.animateFloat(
+        initialValue = 1f, targetValue = if (isSpeaking) 1.35f else 1.12f,
+        animationSpec = infiniteRepeatable(
+            tween(if (isSpeaking) 700 else 1200, easing = LinearEasing),
+            RepeatMode.Reverse,
+        ),
+        label = "outerScale",
+    )
+    val innerAlpha by pulse.animateFloat(
+        initialValue = 0.6f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Reverse),
+        label = "innerAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            // Pulsing avatar
+            Box(contentAlignment = Alignment.Center) {
+                // Outer pulse ring
+                Box(
+                    modifier = Modifier
+                        .size(120.dp * outerScale)
+                        .background(
+                            color = (if (isSpeaking) FtdCyan else MaterialTheme.colorScheme.primary)
+                                .copy(alpha = 0.15f),
+                            shape = CircleShape,
+                        ),
+                )
+                // Middle ring
+                Box(
+                    modifier = Modifier
+                        .size(100.dp)
+                        .background(
+                            color = (if (isSpeaking) FtdCyan else MaterialTheme.colorScheme.primary)
+                                .copy(alpha = 0.25f),
+                            shape = CircleShape,
+                        ),
+                )
+                // Leroy avatar
+                Image(
+                    painter = painterResource(id = R.drawable.ic_leroy),
+                    contentDescription = "Leroy",
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape),
+                    alpha = innerAlpha,
+                )
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            Text(
+                text = when (voiceState) {
+                    VoiceCallState.CONNECTING -> "Connecting to Leroy..."
+                    VoiceCallState.LISTENING -> "Listening..."
+                    VoiceCallState.SPEAKING -> "Leroy is speaking"
+                    else -> ""
+                },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = when (voiceState) {
+                    VoiceCallState.LISTENING -> "Speak naturally — Leroy hears you"
+                    VoiceCallState.SPEAKING -> "Tap End Call to stop"
+                    else -> ""
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(48.dp))
+
+            // End call button
+            IconButton(
+                onClick = onEndCall,
+                modifier = Modifier.size(64.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Icon(
+                    Icons.Filled.CallEnd,
+                    contentDescription = "End call",
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "End Call",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

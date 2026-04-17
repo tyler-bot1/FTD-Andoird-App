@@ -172,6 +172,31 @@ class LeroyStreamRepository @Inject constructor(
         }
     }
 
+    /**
+     * Fetch a short-lived ElevenLabs conversation token from our backend.
+     * The backend calls ElevenLabs /v1/convai/conversation/token using the server-side API key
+     * so we never expose it on device. Token is valid for ~10 minutes.
+     */
+    suspend fun getVoiceToken(): String {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/diagnostics/leroy/voice-token"
+        Timber.tag("API").d("GET /diagnostics/leroy/voice-token")
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .build()
+        return withContext(Dispatchers.IO) {
+            sseHttpClient.newCall(req).execute().use { response ->
+                Timber.tag("API").d("GET /voice-token response status=${response.code}")
+                if (!response.isSuccessful) throw IOException("Voice token fetch failed: HTTP ${response.code}")
+                val body = response.body?.string() ?: throw IOException("Empty voice token response")
+                json.parseToJsonElement(body).jsonObject["token"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IOException("No token in voice token response")
+            }
+        }
+    }
+
     suspend fun cancelLeroy(sessionId: Int, leroyId: String) {
         val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
         val cancelUrl = "$baseUrl/diagnostics/sessions/$sessionId/leroy/$leroyId/cancel"

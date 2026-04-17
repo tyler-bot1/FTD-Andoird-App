@@ -2,6 +2,7 @@ package com.fullthrottlediag.app.di
 
 import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.api.FtdApiService
+import com.fullthrottlediag.app.core.api.FtdShopApiService
 import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.security.TokenStore
 import com.fullthrottlediag.app.core.net.RetryInterceptor
@@ -160,4 +161,19 @@ object NetworkModule {
     @Singleton
     fun provideApiService(retrofit: Retrofit): FtdApiService =
         retrofit.create(FtdApiService::class.java)
+
+    @Provides
+    @Singleton
+    @Named("shop")
+    fun provideShopRetrofit(client: OkHttpClient, json: Json): Retrofit =
+        Retrofit.Builder()
+            .baseUrl(BuildConfig.SHOP_API_BASE_URL.trimEnd('/') + "/")
+            .client(client)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+
+    @Provides
+    @Singleton
+    fun provideShopApiService(@Named("shop") retrofit: Retrofit): FtdShopApiService =
+        retrofit.create(FtdShopApiService::class.java)
 }
