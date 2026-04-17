@@ -1,12 +1,35 @@
 package com.fullthrottlediag.app.feature.leroy
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,19 +41,35 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import com.fullthrottlediag.app.core.model.LeroyFeedbackRequest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.model.*
+import com.fullthrottlediag.app.ui.theme.FtdAmber
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.io.File
+import java.util.Locale
 
 private enum class LeroyTab(val label: String) {
     ANALYSIS("Analysis"),
+    TEST_PLAN("Test Plan"),
     CUSTOMER("Customer"),
     SIGNALS("Signals"),
     ACTIVITY("Activity"),
@@ -43,10 +82,53 @@ fun LeroyScreen(
     viewModel: LeroyViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val feedbackSubmitted by viewModel.feedbackSubmitted.collectAsState()
+    val reportLoading by viewModel.reportLoading.collectAsState()
+    val reportJson by viewModel.reportJson.collectAsState()
+    val progressMessages by viewModel.progressMessages.collectAsState()
+    val thinkingStream by viewModel.thinkingStream.collectAsState()
+    val priorSessions by viewModel.priorSessions.collectAsState()
+    val historyLoaded by viewModel.historyLoaded.collectAsState()
+    val authorizeState by viewModel.authorizeState.collectAsState()
     var selectedTab by remember { mutableStateOf(LeroyTab.ANALYSIS) }
+    var showFeedbackSheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
-    LaunchedEffect(Unit) {
-        if (uiState is LeroyUiState.Idle) viewModel.startLeroy()
+    LaunchedEffect(historyLoaded) {
+        if (historyLoaded && uiState is LeroyUiState.Idle) viewModel.startLeroy()
+    }
+
+    // Voice recognition state
+    var isListening by remember { mutableStateOf(false) }
+    var voiceText by remember { mutableStateOf("") }
+    val hasAudioPermission = remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission.value = granted
+    }
+
+    // Generate + share PDF when report JSON arrives
+    LaunchedEffect(reportJson) {
+        val json = reportJson ?: return@LaunchedEffect
+        try {
+            val pdfFile = generateReportPdf(context, json)
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", pdfFile,
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Share Diagnostic Report"))
+        } catch (e: Exception) {
+            timber.log.Timber.tag("Report").e(e, "PDF generation failed")
+        }
     }
 
     // When a question arrives, switch to Analysis tab automatically
@@ -55,10 +137,32 @@ fun LeroyScreen(
         if (pendingQuestion != null) selectedTab = LeroyTab.ANALYSIS
     }
 
+    if (showFeedbackSheet) {
+        val ws = uiState as? LeroyUiState.Workspace
+        LeroyFeedbackSheet(
+            causes = ws?.analysis?.likelyCauses ?: emptyList(),
+            onSubmit = { feedback ->
+                viewModel.submitFeedback(feedback)
+                showFeedbackSheet = false
+            },
+            onDismiss = { showFeedbackSheet = false },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Leroy") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp).clip(CircleShape),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Leroy")
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = { viewModel.cancelLeroy(); onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -66,27 +170,96 @@ fun LeroyScreen(
                 },
                 actions = {
                     when (val s = uiState) {
-                        is LeroyUiState.Workspace -> StatusChip(s.analysis.status, s.isStreaming)
+                        is LeroyUiState.Workspace -> {
+                            if (s.analysis.status == "complete") {
+                                if (reportLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp).padding(end = 4.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    IconButton(onClick = { viewModel.fetchReport() }) {
+                                        Icon(Icons.Filled.Share, contentDescription = "Share Report", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                if (!feedbackSubmitted) {
+                                    TextButton(onClick = { showFeedbackSheet = true }) {
+                                        Icon(Icons.Filled.RateReview, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Rate Fix")
+                                    }
+                                }
+                            }
+                            StatusChip(s.analysis.status, s.isStreaming)
+                        }
                         else -> {}
                     }
                 },
             )
         },
-        // Question card lives in the Scaffold bottomBar so it stays flush with the keyboard
         bottomBar = {
             val ws = uiState as? LeroyUiState.Workspace
+
+            fun startVoice() {
+                if (!hasAudioPermission.value) {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return
+                }
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) return
+                isListening = true
+                val sr = SpeechRecognizer.createSpeechRecognizer(context)
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onResults(results: android.os.Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        voiceText = matches?.firstOrNull() ?: ""
+                        isListening = false
+                        sr.destroy()
+                    }
+                    override fun onError(error: Int) { isListening = false; sr.destroy() }
+                    override fun onReadyForSpeech(p: android.os.Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(p: Float) {}
+                    override fun onBufferReceived(p: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onPartialResults(p: android.os.Bundle?) {
+                        val partial = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        voiceText = partial?.firstOrNull() ?: voiceText
+                    }
+                    override fun onEvent(p: Int, q: android.os.Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                }
+                sr.startListening(intent)
+            }
+
             if (ws?.pendingQuestion != null) {
                 QuestionBottomCard(
                     question = ws.pendingQuestion,
                     onSubmit = { viewModel.submitReply(it) },
                     onSkip = { viewModel.skipQuestion() },
+                    isListening = isListening,
+                    voiceText = voiceText,
+                    onVoiceStart = { startVoice() },
+                    onVoiceClear = { voiceText = "" },
+                )
+            } else if (ws != null || uiState is LeroyUiState.Error) {
+                TechnicianChatBar(
+                    isStreaming = (ws?.isStreaming == true),
+                    onSend = { viewModel.sendMessage(it) },
+                    isListening = isListening,
+                    voiceText = voiceText,
+                    onVoiceStart = { startVoice() },
+                    onVoiceClear = { voiceText = "" },
                 )
             }
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (val state = uiState) {
-                is LeroyUiState.Idle, is LeroyUiState.Starting -> StartingContent()
+                is LeroyUiState.Idle, is LeroyUiState.Starting -> StartingContent(progressMessages)
 
                 is LeroyUiState.Workspace -> {
                     TabRow(selectedTab, state) { selectedTab = it }
@@ -95,12 +268,29 @@ fun LeroyScreen(
                         LeroyTab.ANALYSIS -> AnalysisTab(
                             analysis = state.analysis,
                             isStreaming = state.isStreaming,
+                            progressMessages = progressMessages,
+                            thinkingStream = thinkingStream,
                         )
-                        LeroyTab.CUSTOMER -> CustomerTab(state.analysis)
+                        LeroyTab.TEST_PLAN -> TestPlanTab(state.analysis)
+                        LeroyTab.CUSTOMER -> CustomerTab(
+                            analysis = state.analysis,
+                            isStreaming = state.isStreaming,
+                            onSendToCustomer = { data ->
+                                viewModel.sendToCustomer(
+                                    quote = data.quote,
+                                    customerName = data.customerName,
+                                    customerPhone = data.customerPhone,
+                                    customerEmail = data.customerEmail,
+                                )
+                            },
+                            authorizeState = authorizeState,
+                            onResetAuthorize = { viewModel.resetAuthorizeState() },
+                        )
                         LeroyTab.SIGNALS -> SignalsTab(state.analysis.observedSignals)
                         LeroyTab.ACTIVITY -> ActivityTab(
                             changeLog = state.analysis.changeLog,
                             conversationLog = state.conversationLog,
+                            priorSessions = priorSessions,
                         )
                     }
                 }
@@ -131,6 +321,7 @@ private fun TabRow(
     ) {
         tabs.forEach { tab ->
             val badgeCount = when (tab) {
+                LeroyTab.TEST_PLAN -> state.analysis.recommendedNextChecks.size.takeIf { it > 0 }
                 LeroyTab.SIGNALS -> state.analysis.observedSignals.size.takeIf { it > 0 }
                 LeroyTab.ACTIVITY -> state.analysis.changeLog.size.takeIf { it > 0 }
                 LeroyTab.CUSTOMER -> if (!state.analysis.customerSummary.isNullOrBlank()) 1 else null
@@ -197,15 +388,154 @@ private fun StatusChip(status: String, isStreaming: Boolean) {
 // ── Starting ────────────────────────────────────────────────────────────
 
 @Composable
-private fun StartingContent() {
+private fun StartingContent(progressMessages: List<String> = emptyList()) {
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CircularProgressIndicator(modifier = Modifier.size(48.dp))
+        Image(
+            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+            contentDescription = "Leroy",
+            modifier = Modifier.size(64.dp).clip(CircleShape),
+        )
         Spacer(Modifier.height(16.dp))
-        Text("Leroy is starting up...", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Connecting to Leroy…",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (progressMessages.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            ThinkingStrip(
+                messages = progressMessages,
+                isVisible = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+            )
+        }
+    }
+}
+
+// ── Thinking Strip ───────────────────────────────────────────────────────
+//
+// Compact, auto-scrolling rolling display of user-safe progress phrases.
+// Never shows raw chain-of-thought — only the curated phrases from
+// LeroyViewModel.toUserSafePhrase().  Fixed max height; older lines dim
+// as they scroll up.
+
+@Composable
+fun ThinkingStrip(
+    messages: List<String>,
+    isVisible: Boolean,
+    modifier: Modifier = Modifier,
+    thinkingStream: String = "",
+) {
+    val listState = rememberLazyListState()
+    val pulse = rememberInfiniteTransition(label = "pulse")
+    val dotAlpha by pulse.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dotAlpha",
+    )
+
+    // Auto-scroll progress phrases to the newest item
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    AnimatedVisibility(
+        visible = isVisible && (messages.isNotEmpty() || thinkingStream.isNotEmpty()),
+        enter = fadeIn(tween(300)) + slideInVertically(tween(300)) { -it / 2 },
+        exit = fadeOut(tween(400)),
+        modifier = modifier,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // Leroy logo + status header
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) {
+                    Image(
+                        painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp).clip(CircleShape),
+                        alpha = dotAlpha,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (thinkingStream.isNotEmpty()) "Leroy is reasoning" else "Leroy is thinking",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    )
+                }
+
+                // Rolling progress phrases
+                if (messages.isNotEmpty()) {
+                    val visibleMessages = messages.takeLast(5)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(visibleMessages.size) { index ->
+                            val isLatest = index == visibleMessages.lastIndex
+                            val textAlpha = when {
+                                isLatest -> 0.90f
+                                index == visibleMessages.lastIndex - 1 -> 0.60f
+                                index == visibleMessages.lastIndex - 2 -> 0.38f
+                                else -> 0.22f
+                            }
+                            Text(
+                                text = visibleMessages[index],
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateContentSize(),
+                            )
+                        }
+                    }
+                }
+
+                // Live reasoning text (non-JSON) — only shown when present
+                if (thinkingStream.isNotEmpty()) {
+                    if (messages.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    val displayText = if (thinkingStream.length > 2000) {
+                        "…" + thinkingStream.takeLast(2000)
+                    } else {
+                        thinkingStream
+                    }
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -217,12 +547,28 @@ private fun StartingContent() {
 private fun AnalysisTab(
     analysis: LeroyAnalysisState,
     isStreaming: Boolean,
+    progressMessages: List<String> = emptyList(),
+    thinkingStream: String = "",
 ) {
+    val showThinkingStrip = isStreaming && analysis.status != "complete"
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+            // ThinkingStrip — compact rolling status at the very top while streaming
+            if (showThinkingStrip) {
+                item(key = "thinking-strip") {
+                    ThinkingStrip(
+                        messages = progressMessages,
+                        isVisible = showThinkingStrip,
+                        modifier = Modifier.fillMaxWidth(),
+                        thinkingStream = thinkingStream,
+                    )
+                }
+            }
+
             // Urgency/driveability banner — always first when present
             val showUrgency = analysis.status == "complete" &&
                 analysis.driveability != null && analysis.driveability != "no_restriction"
@@ -275,7 +621,8 @@ private fun AnalysisTab(
             // Missing Evidence — what would raise confidence
             if (analysis.missingEvidence.isNotEmpty() && analysis.status == "complete") {
                 item(key = "missing-header") {
-                    SectionHeader(Icons.AutoMirrored.Filled.HelpOutline, "Data Gaps")
+                    @Suppress("DEPRECATION")
+                    SectionHeader(Icons.Filled.Help, "Data Gaps")
                 }
                 item(key = "missing-body") {
                     MissingEvidenceCard(analysis.missingEvidence)
@@ -624,10 +971,18 @@ private fun QuestionBottomCard(
     question: LeroyEvent.Question,
     onSubmit: (String) -> Unit,
     onSkip: () -> Unit,
+    isListening: Boolean = false,
+    voiceText: String = "",
+    onVoiceStart: () -> Unit = {},
+    onVoiceClear: () -> Unit = {},
 ) {
     var answer by remember(question.prompt) { mutableStateOf("") }
     var selectedOption by remember(question.prompt) { mutableStateOf<LeroyQuestionOption?>(null) }
     val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(voiceText) {
+        if (voiceText.isNotBlank()) answer = voiceText
+    }
 
     fun doSubmit() {
         val reply = selectedOption?.value ?: answer
@@ -636,6 +991,7 @@ private fun QuestionBottomCard(
             onSubmit(reply)
             answer = ""
             selectedOption = null
+            onVoiceClear()
         }
     }
 
@@ -693,22 +1049,38 @@ private fun QuestionBottomCard(
                 }
             }
 
-            // Text input
             if (question.responseType != LeroyResponseType.MULTIPLE_CHOICE) {
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = answer,
-                    onValueChange = { answer = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Type your answer...") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { doSubmit() }),
-                    maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = answer,
+                        onValueChange = { answer = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text(if (isListening) "Listening..." else "Type or tap mic...") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { doSubmit() }),
+                        maxLines = 3,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = onVoiceStart,
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = if (isListening) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                            else MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            if (isListening) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                            contentDescription = "Voice input",
+                            tint = if (isListening) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -717,6 +1089,114 @@ private fun QuestionBottomCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = selectedOption != null || answer.isNotBlank(),
             ) { Text("Submit") }
+        }
+    }
+}
+
+// ── Technician Chat Bar (always visible) ────────────────────────────────
+
+@Composable
+private fun TechnicianChatBar(
+    isStreaming: Boolean,
+    onSend: (String) -> Unit,
+    isListening: Boolean = false,
+    voiceText: String = "",
+    onVoiceStart: () -> Unit = {},
+    onVoiceClear: () -> Unit = {},
+) {
+    var message by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(voiceText) {
+        if (voiceText.isNotBlank()) message = voiceText
+    }
+
+    fun doSend() {
+        val text = message.trim()
+        if (text.isNotBlank()) {
+            focusManager.clearFocus()
+            onSend(text)
+            message = ""
+            onVoiceClear()
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().imePadding(),
+        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (isStreaming) {
+                Row(
+                    modifier = Modifier.padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.5.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Leroy is working — you can still ask questions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(if (isListening) "Listening..." else "Ask Leroy a question...") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { doSend() }),
+                    maxLines = 3,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    ),
+                )
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onVoiceStart,
+                    modifier = Modifier.size(40.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = if (isListening) MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    ),
+                ) {
+                    Icon(
+                        if (isListening) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                        contentDescription = "Voice input",
+                        modifier = Modifier.size(20.dp),
+                        tint = if (isListening) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    onClick = { doSend() },
+                    modifier = Modifier.size(40.dp),
+                    enabled = message.isNotBlank(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    ),
+                ) {
+                    @Suppress("DEPRECATION")
+                    Icon(
+                        Icons.Filled.Send,
+                        contentDescription = "Send",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -785,8 +1265,188 @@ private fun MissingEvidenceCard(items: List<String>) {
 //  TAB 2 — Customer (service advisor handoff)
 // ═════════════════════════════════════════════════════════════════════════
 
+// ── Test Plan Tab ────────────────────────────────────────────────────────
+
 @Composable
-private fun CustomerTab(analysis: LeroyAnalysisState) {
+private fun TestPlanTab(analysis: LeroyAnalysisState) {
+    val causes = analysis.likelyCauses
+    val steps = analysis.recommendedNextChecks
+    val hasContent = causes.isNotEmpty() || steps.isNotEmpty()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!hasContent && analysis.status != "complete") {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Leroy is building the test plan...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        if (analysis.faultDomain != null) {
+            item(key = "domain") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                    ),
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Category, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("Fault Domain", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(analysis.faultDomain!!.replace("_", " ").replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (causes.isNotEmpty()) {
+            item(key = "hypotheses-header") {
+                Text("Hypotheses to Test", style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            }
+            items(causes, key = { "tp-${it.id}" }) { cause ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                cause.label.ifBlank { "Unknown cause" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ConfidenceBadge(cause.confidence)
+                        }
+                        if (cause.explanation.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(cause.explanation, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (!cause.whatWouldProve.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Proves it: ${cause.whatWouldProve}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        if (!cause.whatWouldDisprove.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Row {
+                                Icon(Icons.Filled.Cancel, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rules it out: ${cause.whatWouldDisprove}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (steps.isNotEmpty()) {
+            item(key = "steps-header") {
+                Spacer(Modifier.height(4.dp))
+                Text("Next Steps", style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            }
+            items(steps, key = { "tp-s-${it.id}" }) { step ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+                        val priorityColor = when (step.priority.lowercase()) {
+                            "high" -> MaterialTheme.colorScheme.error
+                            "medium" -> FtdAmber
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = priorityColor.copy(alpha = 0.15f),
+                            modifier = Modifier.padding(top = 2.dp),
+                        ) {
+                            Text(
+                                step.priority.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold, color = priorityColor,
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(step.action, style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium)
+                            if (step.rationale.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(step.rationale, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun ConfidenceBadge(confidence: Double) {
+    val label = when {
+        confidence >= 0.75 -> "HIGH"
+        confidence >= 0.4 -> "MED"
+        else -> "LOW"
+    }
+    val color = when {
+        confidence >= 0.75 -> MaterialTheme.colorScheme.primary
+        confidence >= 0.4 -> FtdAmber
+        else -> MaterialTheme.colorScheme.error
+    }
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = color.copy(alpha = 0.15f),
+    ) {
+        Text(
+            "${(confidence * 100).toInt()}% $label",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = color),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+// ── Customer Tab ─────────────────────────────────────────────────────────
+
+@Composable
+private fun CustomerTab(
+    analysis: LeroyAnalysisState,
+    isStreaming: Boolean = false,
+    onSendToCustomer: ((com.fullthrottlediag.app.feature.authorize.SendToCustomerData) -> Unit)? = null,
+    authorizeState: LeroyViewModel.AuthorizeState = LeroyViewModel.AuthorizeState.Idle,
+    onResetAuthorize: (() -> Unit)? = null,
+) {
     val hasSummary = !analysis.customerSummary.isNullOrBlank()
     val hasConsequence = !analysis.consequenceIfIgnored.isNullOrBlank()
 
@@ -795,12 +1455,99 @@ private fun CustomerTab(analysis: LeroyAnalysisState) {
         return
     }
 
+    var showSendSheet by remember { mutableStateOf(false) }
+
+    // Placeholder quote from analysis causes for the send sheet
+    val demoQuote = remember(analysis) {
+        RepairQuote(
+            laborLines = analysis.recommendedNextChecks.mapIndexed { i, check ->
+                LaborLine(
+                    description = check.action,
+                    hours = 1.0,
+                    rateCents = 15000,
+                    status = "provisional",
+                )
+            },
+        )
+    }
+
+    if (showSendSheet && onSendToCustomer != null) {
+        com.fullthrottlediag.app.feature.authorize.SendToCustomerSheet(
+            quote = demoQuote,
+            onSend = { data ->
+                onSendToCustomer(data)
+                showSendSheet = false
+            },
+            onDismiss = { showSendSheet = false },
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Driveability verdict — most important, top of the page
+        // Authorization status banner
+        when (authorizeState) {
+            is LeroyViewModel.AuthorizeState.Sent -> {
+                item(key = "auth-sent") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    "Estimate sent to customer",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "They'll receive an SMS/email with a link to approve",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is LeroyViewModel.AuthorizeState.Failed -> {
+                item(key = "auth-error") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                    ) {
+                        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                authorizeState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+
+        // Driveability verdict
         val driveability = analysis.driveability
         if (driveability != null) {
             item(key = "drive-verdict") {
@@ -850,6 +1597,35 @@ private fun CustomerTab(analysis: LeroyAnalysisState) {
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                }
+            }
+        }
+
+        // Send to Customer button — only show when analysis is done and not already sent
+        if (!isStreaming && hasSummary && authorizeState is LeroyViewModel.AuthorizeState.Idle) {
+            item(key = "send-to-customer") {
+                Button(
+                    onClick = { showSendSheet = true },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Send Estimate to Customer", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (authorizeState is LeroyViewModel.AuthorizeState.Sending) {
+            item(key = "send-loading") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Sending estimate…", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -975,12 +1751,28 @@ private fun RawSignalCard(signal: ObservedSignal) {
 private fun ActivityTab(
     changeLog: List<ChangeEntry>,
     conversationLog: List<ConversationEntry>,
+    priorSessions: List<LeroySessionSummary> = emptyList(),
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // Prior sessions summary
+        val completedPrior = priorSessions.filter { it.status == "completed" }
+        if (completedPrior.size > 1) {
+            item { SectionHeader(Icons.Filled.History, "Prior Analyses (${completedPrior.size - 1})") }
+            items(completedPrior.drop(1), key = { "prior-${it.leroyId}" }) { session ->
+                PriorSessionRow(session)
+            }
+            item {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+            }
+        }
+
         // Activity Log (de-duplicated)
         if (changeLog.isNotEmpty()) {
             item { SectionHeader(Icons.Filled.History, "Activity Log") }
@@ -990,12 +1782,54 @@ private fun ActivityTab(
             }
         }
 
-        // Conversation (all entries, for debug)
+        // Conversation (all entries)
         if (conversationLog.isNotEmpty()) {
             item { Spacer(Modifier.height(8.dp)) }
             item { SectionHeader(Icons.Filled.Forum, "Full Conversation (${conversationLog.size})") }
             items(conversationLog) { entry ->
                 ConversationRow(entry)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriorSessionRow(session: LeroySessionSummary) {
+    val dateText = session.createdAt?.take(16)?.replace("T", " ") ?: "Unknown date"
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.SmartToy,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    dateText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${session.messageCount} msgs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+            if (!session.conclusion.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    session.conclusion.take(200) + if (session.conclusion.length > 200) "…" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                    maxLines = 3,
+                )
             }
         }
     }
@@ -1019,22 +1853,46 @@ private fun ActivityRow(change: String, reason: String) {
 
 @Composable
 private fun ConversationRow(entry: ConversationEntry) {
-    val icon = when (entry.icon) {
-        ConversationIcon.INFO -> Icons.Filled.Info
-        ConversationIcon.PROGRESS -> Icons.Filled.Sync
-        ConversationIcon.TOOL -> Icons.Filled.Build
-        ConversationIcon.QUESTION -> Icons.Filled.QuestionMark
-        ConversationIcon.ERROR -> Icons.Filled.Error
+    val isUserMessage = entry.text.startsWith("You: ")
+    val icon = when {
+        isUserMessage -> Icons.Filled.Person
+        entry.icon == ConversationIcon.INFO -> Icons.Filled.Info
+        entry.icon == ConversationIcon.PROGRESS -> Icons.Filled.Sync
+        entry.icon == ConversationIcon.TOOL -> Icons.Filled.Build
+        entry.icon == ConversationIcon.QUESTION -> Icons.Filled.QuestionMark
+        entry.icon == ConversationIcon.ERROR -> Icons.Filled.Error
+        else -> Icons.Filled.Info
     }
     val alpha = if (entry.isInternal) 0.5f else 1f
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp).offset(y = 2.dp),
-            tint = (if (entry.isError) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha))
-        Spacer(Modifier.width(8.dp))
-        Text(entry.text, style = MaterialTheme.typography.bodySmall,
-            color = (if (entry.isError) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha))
+
+    if (isUserMessage) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp).offset(y = 2.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(entry.text.removePrefix("You: "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    } else {
+        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp).offset(y = 2.dp),
+                tint = (if (entry.isError) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha))
+            Spacer(Modifier.width(8.dp))
+            Text(entry.text, style = MaterialTheme.typography.bodySmall,
+                color = (if (entry.isError) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha))
+        }
     }
 }
 
@@ -1099,4 +1957,290 @@ private fun ErrorContent(
             }
         }
     }
+}
+
+// ── Confirmed Fix Feedback Sheet ─────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LeroyFeedbackSheet(
+    causes: List<DiagnosticCauseItem>,
+    onSubmit: (LeroyFeedbackRequest) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var correctIndex by remember { mutableStateOf<Int?>(null) }
+    var incorrectIndices by remember { mutableStateOf(setOf<Int>()) }
+    var issueResolved by remember { mutableStateOf(true) }
+    var notes by remember { mutableStateOf("") }
+    var actualCause by remember { mutableStateOf("") }
+
+    val diagnosisCorrect = correctIndex != null
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                "What fixed it?",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "Help Leroy learn from this repair. Your feedback improves future diagnoses.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (causes.isNotEmpty()) {
+                Text(
+                    "Which cause was correct?",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                causes.forEachIndexed { index, cause ->
+                    val isCorrect = correctIndex == index
+                    val isWrong = index in incorrectIndices
+                    val borderColor = when {
+                        isCorrect -> MaterialTheme.colorScheme.primary
+                        isWrong -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    }
+                    val bgColor = when {
+                        isCorrect -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                        isWrong -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                when {
+                                    isCorrect -> {
+                                        correctIndex = null
+                                    }
+                                    isWrong -> {
+                                        incorrectIndices = incorrectIndices - index
+                                    }
+                                    correctIndex == null -> {
+                                        correctIndex = index
+                                        incorrectIndices = incorrectIndices - index
+                                    }
+                                    else -> {
+                                        incorrectIndices = incorrectIndices + index
+                                    }
+                                }
+                            },
+                        color = bgColor,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                when {
+                                    isCorrect -> Icons.Filled.CheckCircle
+                                    isWrong -> Icons.Filled.Cancel
+                                    else -> Icons.Filled.RadioButtonUnchecked
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    isCorrect -> MaterialTheme.colorScheme.primary
+                                    isWrong -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                },
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    cause.label.ifBlank { "Cause ${index + 1}" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (cause.explanation.isNotBlank()) {
+                                    Text(
+                                        cause.explanation,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (causes.size > 1 && correctIndex != null) {
+                    Text(
+                        "Tap others to mark as wrong",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (correctIndex == null) {
+                OutlinedTextField(
+                    value = actualCause,
+                    onValueChange = { actualCause = it },
+                    label = { Text("What was the actual cause?") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Issue resolved?", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.weight(1f))
+                Switch(
+                    checked = issueResolved,
+                    onCheckedChange = { issueResolved = it },
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Notes (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+            )
+
+            Button(
+                onClick = {
+                    onSubmit(
+                        LeroyFeedbackRequest(
+                            diagnosisCorrect = diagnosisCorrect,
+                            correctHypothesisIndex = correctIndex,
+                            actualRootCause = actualCause.takeIf { it.isNotBlank() },
+                            issueResolved = issueResolved,
+                            incorrectHypothesisIndices = incorrectIndices.toList(),
+                            technicianNotes = notes.takeIf { it.isNotBlank() },
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                @Suppress("DEPRECATION")
+                Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Submit Feedback")
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+// ── PDF Report Generator ─────────────────────────────────────────────────
+
+private fun generateReportPdf(context: android.content.Context, reportJsonStr: String): File {
+    val json = Json { ignoreUnknownKeys = true }
+    val root = json.parseToJsonElement(reportJsonStr).jsonObject
+
+    val vehicle = root["vehicle"]?.jsonObject
+    val session = root["session"]?.jsonObject
+    val findings = root["diagnostic_findings"]?.jsonObject
+    val aiAnalysis = root["ai_analysis"]?.jsonObject
+    val outcome = root["repair_outcome"]?.jsonObject
+
+    val doc = PdfDocument()
+    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+    val page = doc.startPage(pageInfo)
+    val canvas = page.canvas
+
+    val titlePaint = Paint().apply { textSize = 18f; isFakeBoldText = true; color = android.graphics.Color.parseColor("#E65100") }
+    val headerPaint = Paint().apply { textSize = 13f; isFakeBoldText = true; color = android.graphics.Color.parseColor("#333333") }
+    val bodyPaint = Paint().apply { textSize = 11f; color = android.graphics.Color.parseColor("#444444") }
+    val smallPaint = Paint().apply { textSize = 9f; color = android.graphics.Color.parseColor("#888888") }
+
+    var y = 40f
+    fun drawLine(text: String, paint: Paint, indent: Float = 30f) {
+        val maxWidth = pageInfo.pageWidth - indent - 30f
+        val words = text.split(" ")
+        val sb = StringBuilder()
+        for (word in words) {
+            val test = if (sb.isEmpty()) word else "$sb $word"
+            if (paint.measureText(test) > maxWidth && sb.isNotEmpty()) {
+                canvas.drawText(sb.toString(), indent, y, paint)
+                y += paint.textSize + 4f
+                sb.clear()
+                sb.append(word)
+            } else {
+                if (sb.isNotEmpty()) sb.append(" ")
+                sb.append(word)
+            }
+        }
+        if (sb.isNotEmpty()) {
+            canvas.drawText(sb.toString(), indent, y, paint)
+            y += paint.textSize + 4f
+        }
+    }
+
+    canvas.drawText("Full Throttle Diagnostics", 30f, y, titlePaint); y += 28f
+
+    val vYear = vehicle?.get("year")?.jsonPrimitive?.contentOrNull ?: ""
+    val vMake = vehicle?.get("make")?.jsonPrimitive?.contentOrNull ?: ""
+    val vModel = vehicle?.get("model")?.jsonPrimitive?.contentOrNull ?: ""
+    val vVin = vehicle?.get("vin")?.jsonPrimitive?.contentOrNull ?: ""
+    drawLine("Vehicle: $vYear $vMake $vModel", headerPaint)
+    if (vVin.isNotBlank()) drawLine("VIN: $vVin", bodyPaint)
+    y += 6f
+
+    val concern = session?.get("customer_concern")?.jsonPrimitive?.contentOrNull
+    if (!concern.isNullOrBlank()) {
+        drawLine("Customer Concern:", headerPaint)
+        drawLine(concern, bodyPaint)
+        y += 6f
+    }
+
+    val dtcArray = findings?.get("dtc_codes")?.let { elem ->
+        try {
+            val arr = elem as? kotlinx.serialization.json.JsonArray ?: return@let emptyList()
+            arr.mapNotNull { it.jsonPrimitive.contentOrNull }
+        } catch (_: Exception) { emptyList() }
+    } ?: emptyList()
+    if (dtcArray.isNotEmpty()) {
+        drawLine("DTC Codes:", headerPaint)
+        drawLine(dtcArray.joinToString(", "), bodyPaint)
+        y += 6f
+    }
+
+    val summary = aiAnalysis?.get("summary")?.jsonPrimitive?.contentOrNull
+    val leroyConclusion = aiAnalysis?.get("leroy_conclusion")?.jsonPrimitive?.contentOrNull
+    val displaySummary = leroyConclusion ?: summary
+    if (!displaySummary.isNullOrBlank()) {
+        drawLine("AI Analysis:", headerPaint)
+        drawLine(displaySummary, bodyPaint)
+        y += 6f
+    }
+
+    if (outcome != null) {
+        drawLine("Repair Outcome:", headerPaint)
+        val resolved = outcome["issue_resolved"]?.jsonPrimitive?.contentOrNull
+        val rootCause = outcome["actual_root_cause"]?.jsonPrimitive?.contentOrNull
+        if (resolved != null) drawLine("Issue Resolved: $resolved", bodyPaint)
+        if (!rootCause.isNullOrBlank()) drawLine("Root Cause: $rootCause", bodyPaint)
+        y += 6f
+    }
+
+    val generatedAt = root["generated_at"]?.jsonPrimitive?.contentOrNull ?: ""
+    y = (pageInfo.pageHeight - 30).toFloat()
+    canvas.drawText("Generated: $generatedAt   |   Powered by Full Throttle Diagnostics", 30f, y, smallPaint)
+
+    doc.finishPage(page)
+
+    val dir = File(context.cacheDir, "reports").also { it.mkdirs() }
+    val file = File(dir, "FTD_Report_${System.currentTimeMillis()}.pdf")
+    doc.writeTo(file.outputStream())
+    doc.close()
+    return file
 }

@@ -8,6 +8,7 @@ data class DtcReadResult(
     val stored:    List<String> = emptyList(),  // Mode 03
     val pending:   List<String> = emptyList(),  // Mode 07
     val permanent: List<String> = emptyList(),  // Mode 0A
+    val freezeFrame: ObdFrame?  = null,         // Mode 02
 ) {
     /** Union of all categories, deduplicated. */
     val all: List<String> get() = (stored + pending + permanent).distinct()

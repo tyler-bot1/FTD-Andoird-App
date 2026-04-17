@@ -1,6 +1,7 @@
 package com.fullthrottlediag.app.feature.sessions
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +13,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -30,9 +34,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
@@ -45,10 +51,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.model.DiagnosticSession
+import com.fullthrottlediag.app.ui.theme.FtdAmber
+import com.fullthrottlediag.app.ui.theme.FtdBorder
+import com.fullthrottlediag.app.ui.theme.FtdCardBg
+import com.fullthrottlediag.app.ui.theme.FtdGray100
+import com.fullthrottlediag.app.ui.theme.FtdGray400
+import com.fullthrottlediag.app.ui.theme.FtdGray950
+import com.fullthrottlediag.app.ui.theme.FtdHudTileLabel
+import com.fullthrottlediag.app.ui.theme.FtdInfo
+import com.fullthrottlediag.app.ui.theme.FtdOrange
+import com.fullthrottlediag.app.ui.theme.FtdSparkline
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,22 +110,39 @@ fun SessionsScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
-                title = { Text("Sessions") },
-                actions = {
-                    IconButton(onClick = { viewModel.refresh() }) {
-                        Icon(Icons.Filled.Refresh, "Refresh")
+                title = {
+                    Column {
+                        Text(
+                            "Session History",
+                            fontWeight = FontWeight.Bold,
+                            color = FtdGray100,
+                        )
+                        Text(
+                            "DIAGNOSTIC SESSION LOG",
+                            style = FtdHudTileLabel.copy(color = FtdGray400),
+                        )
                     }
                 },
+                actions = {
+                    IconButton(onClick = { viewModel.refresh() }) {
+                        Icon(Icons.Filled.Refresh, "Refresh", tint = FtdGray400)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = FtdGray950,
+                    titleContentColor = FtdGray100,
+                ),
             )
         },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onNewSessionClick,
-                containerColor = MaterialTheme.colorScheme.primary,
+                containerColor = FtdOrange,
             ) {
-                Icon(Icons.Filled.Add, "New session", tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(Icons.Filled.Add, "New session", tint = FtdGray950)
             }
         },
     ) { padding ->
@@ -179,10 +217,8 @@ private fun EmptySessionsList(onNewSession: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+            border = BorderStroke(1.dp, FtdBorder),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp).fillMaxWidth(),
@@ -192,15 +228,13 @@ private fun EmptySessionsList(onNewSession: () -> Unit) {
                     Icons.Filled.DirectionsCar,
                     contentDescription = null,
                     modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = FtdOrange,
                 )
                 Spacer(Modifier.height(8.dp))
-                Text("No sessions yet", style = MaterialTheme.typography.titleMedium)
+                Text("No sessions yet", style = MaterialTheme.typography.titleMedium.copy(color = FtdGray100))
                 Text(
                     "Tap + to start a diagnostic session",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
+                    style = FtdHudTileLabel.copy(color = FtdGray400),
                 )
             }
         }
@@ -213,50 +247,129 @@ private fun SessionListItem(
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    // Deterministic pseudo-waveform seeded from session id so each card looks unique
+    val waveValues = remember(session.id) {
+        val seed = session.id.toLong()
+        val rng = java.util.Random(seed)
+        List(24) { rng.nextDouble() }
+    }
+
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, FtdBorder),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                Icons.Filled.DirectionsCar,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    session.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
+        Column {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    Icons.Filled.DirectionsCar,
+                    contentDescription = null,
+                    tint = FtdOrange,
+                    modifier = Modifier.size(24.dp),
                 )
-                Text(
-                    "${session.vehicleYear} ${session.vehicleMake} ${session.vehicleModel}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
-                if (!session.customerConcern.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        session.customerConcern,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        session.title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            color = FtdGray100,
                         ),
                         maxLines = 1,
                     )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "${session.vehicleYear} ${session.vehicleMake} ${session.vehicleModel}",
+                        style = FtdHudTileLabel.copy(color = FtdGray400),
+                    )
+                    if (!session.customerConcern.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            session.customerConcern,
+                            style = FtdHudTileLabel.copy(color = FtdGray400),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    // Status badge
+                    val (badgeText, badgeColor) = when {
+                        session.autoClosedAt != null -> "AUTO CLOSED" to FtdInfo
+                        session.status == "complete" -> "DONE" to FtdAmber
+                        else -> "ACTIVE" to FtdOrange
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = badgeColor.copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            badgeText,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = FtdHudTileLabel.copy(
+                                color = badgeColor,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                    if (!session.aiSummary.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = FtdSparkline.copy(alpha = 0.14f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.SmartToy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(10.dp),
+                                    tint = FtdSparkline,
+                                )
+                                Text(
+                                    "AI",
+                                    style = FtdHudTileLabel.copy(
+                                        color = FtdSparkline,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Filled.Delete, "Delete", tint = FtdGray400)
                 }
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, "Delete", tint = MaterialTheme.colorScheme.error)
+            // Decorative waveform strip at bottom of card
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                if (waveValues.size < 2) return@Canvas
+                val stepX = size.width / (waveValues.size - 1).coerceAtLeast(1)
+                val path = Path()
+                waveValues.forEachIndexed { i, v ->
+                    val x = i * stepX
+                    val y = size.height * (1f - v.toFloat()) * 0.85f + size.height * 0.075f
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(
+                    path  = path,
+                    color = FtdSparkline.copy(alpha = 0.5f),
+                    style = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
             }
         }
     }

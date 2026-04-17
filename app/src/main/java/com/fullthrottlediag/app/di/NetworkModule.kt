@@ -2,7 +2,9 @@ package com.fullthrottlediag.app.di
 
 import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.api.FtdApiService
+import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.security.TokenStore
+import com.fullthrottlediag.app.core.net.RetryInterceptor
 import com.fullthrottlediag.app.core.telemetry.ApiInstrumentInterceptor
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
@@ -21,6 +23,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -43,7 +46,7 @@ object NetworkModule {
     ): OkHttpClient {
         val logging = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY
-                    else                   HttpLoggingInterceptor.Level.NONE
+                    else                   HttpLoggingInterceptor.Level.HEADERS
         }
 
         val tokenAuthenticator = object : Authenticator {
@@ -53,6 +56,13 @@ object NetworkModule {
                     path.contains("/auth/refresh") ||
                     path.contains("/auth/google")
                 if (isAuthPath) return null
+
+                // In mock/debug mode the token is fake — skip refresh and logout so the
+                // app stays usable. API calls will fail gracefully via FtdResult.Error.
+                if (MockObdConfig.enabled) {
+                    Timber.tag("Auth").d("MOCK mode — 401 on $path, skipping logout")
+                    return null
+                }
 
                 // Don't retry if we already tried refreshing for this call chain
                 if (response.request.header("X-Retry-After-Refresh") != null) {
@@ -91,10 +101,48 @@ object NetworkModule {
                 chain.proceed(request)
             }
             .authenticator(tokenAuthenticator)
+            .addInterceptor(RetryInterceptor())
             .addInterceptor(ApiInstrumentInterceptor())
             .addInterceptor(logging)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * A dedicated OkHttpClient for SSE (Server-Sent Events) streaming.
+     *
+     * HttpLoggingInterceptor.Level.BODY buffers the entire response body before
+     * returning it to the application, which completely breaks SSE streaming —
+     * all tokens arrive at once after the stream ends instead of token-by-token.
+     * This client uses Level.HEADERS only so the response body is read live off
+     * the socket. Read timeout is also extended to 5 minutes to accommodate
+     * long-running LLM responses.
+     */
+    @Provides
+    @Singleton
+    @Named("sse")
+    fun provideSseOkHttpClient(tokenStore: TokenStore): OkHttpClient {
+        val logging = HttpLoggingInterceptor().apply {
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS
+                    else                   HttpLoggingInterceptor.Level.NONE
+        }
+        return OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val token = tokenStore.getToken()
+                val request = if (token != null) {
+                    chain.request().newBuilder()
+                        .addHeader("Authorization", "Bearer $token")
+                        .build()
+                } else {
+                    chain.request()
+                }
+                chain.proceed(request)
+            }
+            .addInterceptor(logging)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }

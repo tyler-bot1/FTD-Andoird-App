@@ -73,6 +73,24 @@ class WorkflowViewModel @Inject constructor(
     private var recordingJob: Job? = null
     private var lastPostAt = 0L
 
+    init {
+        viewModelScope.launch {
+            workflowManager.resumeToLiveDataIfSessionStillActive()
+            startFrameCollectionIfWorkflowNeedsFrames()
+        }
+    }
+
+    /** After navigation back to Diagnostics, OBD may still be connected — resume frame collection. */
+    private fun startFrameCollectionIfWorkflowNeedsFrames() {
+        val ws = workflowManager.state.value
+        val needsFrames = ws is WorkflowState.LiveDataActive ||
+            ws is WorkflowState.AiAnalysisRunning ||
+            ws is WorkflowState.InitialScanRunning
+        if (needsFrames && obdService.state.value == ObdBluetoothService.BtState.Connected) {
+            startCollecting()
+        }
+    }
+
     fun connectAdapter(address: String = "") {
         viewModelScope.launch { obdService.connect(address) }
         startCollecting()

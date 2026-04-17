@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 sealed class LeroyEvent {
     data class Status(val message: String) : LeroyEvent()
     data class Progress(val message: String) : LeroyEvent()
+    data class Thinking(val text: String) : LeroyEvent()
     data class Question(
         val prompt: String,
         val responseType: LeroyResponseType,
@@ -121,6 +122,49 @@ data class ChangeEntry(
     val reason: String = "",
 )
 
+// ── Server-persisted conversation history ────────────────────────────────
+
+@Serializable
+data class LeroySessionSummary(
+    @SerialName("leroy_id") val leroyId: String,
+    val status: String,
+    @SerialName("path_taken") val pathTaken: String? = null,
+    val conclusion: String? = null,
+    @SerialName("token_usage") val tokenUsage: Map<String, Double>? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("completed_at") val completedAt: String? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+)
+
+@Serializable
+data class LeroyHistoryResponse(
+    val sessions: List<LeroySessionSummary> = emptyList(),
+)
+
+@Serializable
+data class LeroyMessageItem(
+    val role: String,
+    val content: String,
+    @SerialName("event_type") val eventType: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class LeroyMessagesResponse(
+    val messages: List<LeroyMessageItem> = emptyList(),
+)
+
+// ── Structured DTC for freeze frame support ─────────────────────────────
+
+@Serializable
+data class LeroyDtcItem(
+    val code: String,
+    val status: String = "active",
+    @SerialName("freeze_frame") val freezeFrame: Map<String, Double>? = null,
+    @SerialName("freeze_frame_mileage") val freezeFrameMileage: Int? = null,
+    @SerialName("occurrence_count") val occurrenceCount: Int? = null,
+)
+
 // ── Request bodies ──────────────────────────────────────────────────────
 
 @Serializable
@@ -130,6 +174,7 @@ data class LeroyStartRequest(
     val currentCoolantTemp: Double? = null,
     val currentVoltage: Double? = null,
     val currentDtcCodes: List<String> = emptyList(),
+    val dtcItems: List<LeroyDtcItem> = emptyList(),
     val sensorTrends: Map<String, String> = emptyMap(),
     val vehicleContext: VehicleContext? = null,
     val pastRepairs: List<PastRepair> = emptyList(),
@@ -145,6 +190,7 @@ data class LeroyStartRequest(
     @SerialName("max_tool_calls") val maxToolCalls: Int? = null,
     @SerialName("max_questions") val maxQuestions: Int? = null,
     val customerConcern: String? = null,
+    val continuationContext: String? = null,
 )
 
 @Serializable
@@ -152,4 +198,15 @@ data class LeroyReplyRequest(
     val answer: String,
     @SerialName("reply_type") val replyType: String = "technician_answer",
     @SerialName("additional_data") val additionalData: Map<String, String>? = null,
+)
+
+@Serializable
+data class LeroyFeedbackRequest(
+    @SerialName("diagnosis_correct") val diagnosisCorrect: Boolean,
+    @SerialName("correct_hypothesis_index") val correctHypothesisIndex: Int? = null,
+    @SerialName("actual_root_cause") val actualRootCause: String? = null,
+    @SerialName("parts_replaced") val partsReplaced: List<String> = emptyList(),
+    @SerialName("issue_resolved") val issueResolved: Boolean = true,
+    @SerialName("incorrect_hypothesis_indices") val incorrectHypothesisIndices: List<Int> = emptyList(),
+    @SerialName("technician_notes") val technicianNotes: String? = null,
 )

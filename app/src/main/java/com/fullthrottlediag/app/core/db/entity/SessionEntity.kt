@@ -1,9 +1,17 @@
 package com.fullthrottlediag.app.core.db.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "sessions")
+@Entity(
+    tableName = "sessions",
+    indices = [
+        Index(value = ["vehicleVin"]),
+        Index(value = ["status"]),
+        Index(value = ["createdAt"]),
+    ]
+)
 data class SessionEntity(
     @PrimaryKey val id: Int,
     val title: String,
@@ -19,5 +27,7 @@ data class SessionEntity(
     val repairNotes: String? = null,
     val createdAt: String?,
     val completedAt: String?,
+    val autoClosedAt: Long? = null,
+    val leroyRunId: String? = null,
     val syncedAt: Long = System.currentTimeMillis(),
 )

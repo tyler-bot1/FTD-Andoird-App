@@ -4,14 +4,23 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -19,10 +28,11 @@ import androidx.navigation.compose.rememberNavController
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.ui.components.FtdBottomNavBar
+import com.fullthrottlediag.app.ui.components.FtdGridBackground
 import com.fullthrottlediag.app.ui.navigation.FtdNavGraph
 import com.fullthrottlediag.app.ui.navigation.NavBadgeViewModel
 import com.fullthrottlediag.app.ui.navigation.Screen
-import com.fullthrottlediag.app.ui.navigation.bottomNavItems
+import com.fullthrottlediag.app.ui.theme.FtdCyan
 import com.fullthrottlediag.app.ui.theme.FtdTheme
 import dagger.hilt.android.AndroidEntryPoint
 import timber.log.Timber
@@ -45,7 +55,7 @@ private fun FtdApp() {
         val isLoggedIn    by authViewModel.isLoggedIn.collectAsState()
         val authChecked   by authViewModel.authChecked.collectAsState()
 
-        val startDestination = if (isLoggedIn) Screen.Dashboard.route else Screen.Login.route
+        val startDestination = if (isLoggedIn) Screen.DiagnosticHub.route else Screen.Login.route
 
         // Navigate to login when token is cleared mid-session (or on startup with expired token).
         // current == null means NavHost just composed; null != Login.route → always navigate in that case.
@@ -62,7 +72,8 @@ private fun FtdApp() {
 
         val backstackEntry  = navController.currentBackStackEntryAsState()
         val currentRoute    = backstackEntry.value?.destination?.route
-        val showBottomNav   = bottomNavItems.any { it.screen.route == currentRoute }
+        val hideNavRoutes   = setOf(Screen.Login.route)
+        val showBottomNav   = currentRoute != null && currentRoute !in hideNavRoutes
 
         val activity = LocalContext.current as ComponentActivity
         val navBadgeViewModel: NavBadgeViewModel = hiltViewModel(activity)
@@ -76,22 +87,53 @@ private fun FtdApp() {
             Timber.tag("Nav").i("screen=$screen")
         }
 
+        val hideFabRoutes = setOf(
+            Screen.Login.route,
+            Screen.LeroyChat.route,
+            Screen.Leroy.route,
+        )
+        val showFab = currentRoute != null && currentRoute !in hideFabRoutes && isLoggedIn
+
         if (authChecked) {
-            Scaffold(
-                bottomBar = {
-                    if (showBottomNav) {
-                        FtdBottomNavBar(
-                            navController = navController,
-                            sessionsTabBadgeCount = activeSessionsBadge,
-                        )
-                    }
+            FtdGridBackground {
+                Scaffold(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor   = androidx.compose.ui.graphics.Color.White,
+                    floatingActionButton = {
+                        if (showFab) {
+                            FloatingActionButton(
+                                onClick = {
+                                    navController.navigate(Screen.LeroyChat.noSession()) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                containerColor = FtdCyan,
+                                shape = CircleShape,
+                                elevation = FloatingActionButtonDefaults.elevation(6.dp),
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_leroy),
+                                    contentDescription = "Chat with Leroy",
+                                    modifier = Modifier.size(32.dp).clip(CircleShape),
+                                )
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        if (showBottomNav) {
+                            FtdBottomNavBar(
+                                navController = navController,
+                                sessionsTabBadgeCount = activeSessionsBadge,
+                            )
+                        }
+                    },
+                ) { innerPadding ->
+                    FtdNavGraph(
+                        navController    = navController,
+                        startDestination = startDestination,
+                        modifier         = Modifier.padding(innerPadding),
+                    )
                 }
-            ) { innerPadding ->
-                FtdNavGraph(
-                    navController    = navController,
-                    startDestination = startDestination,
-                    modifier         = Modifier.padding(innerPadding),
-                )
             }
         }
     }

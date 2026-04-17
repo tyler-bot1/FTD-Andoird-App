@@ -50,6 +50,11 @@ sealed class WorkflowState {
         val readingCount: Int = 0,
     ) : WorkflowState()
 
+    data class LeroyActive(
+        val sid: Int,
+        val readingCount: Int = 0,
+    ) : WorkflowState()
+
     data class Paused(
         val sid: Int,
         val reason: PauseReason,
@@ -81,6 +86,7 @@ val WorkflowState.sessionId: Int?
         is WorkflowState.InitialScanRunning -> sid
         is WorkflowState.LiveDataActive -> sid
         is WorkflowState.AiAnalysisRunning -> sid
+        is WorkflowState.LeroyActive -> sid
         is WorkflowState.Paused -> sid
         is WorkflowState.Reconnecting -> sid
         is WorkflowState.SessionReview -> sid

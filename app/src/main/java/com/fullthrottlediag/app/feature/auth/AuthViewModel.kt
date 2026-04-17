@@ -76,6 +76,9 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    /** Debug-only: sets mock login state so the app behaves as if authenticated. */
+    fun mockLogin() = authRepo.mockLogin()
+
     fun logout() {
         authRepo.logout()  // sets _isLoggedIn = false via StateFlow in AuthRepository
         _uiState.value = AuthUiState.Idle

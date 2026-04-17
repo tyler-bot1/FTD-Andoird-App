@@ -12,40 +12,45 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fullthrottlediag.app.core.bt.MockObdConfig
+import androidx.hilt.navigation.compose.hiltViewModel
 
 /**
- * Bright banner shown whenever mock OBD data mode is active.
- * Composed at the top of any screen that uses live OBD data.
+ * Bright banner shown whenever mock data mode is active.
+ * Composes at the top of any screen that uses live OBD data.
  *
- * To disable mock mode: set MOCK_OBD=false in app/build.gradle.kts (debug block).
+ * Reacts instantly to the admin toggle in [AdminScreen] via
+ * [MockDataViewModel] → [MockDataManager] → [MockObdConfig].
  */
 @Composable
 fun MockDataBanner(modifier: Modifier = Modifier) {
-    if (!MockObdConfig.enabled) return
+    val viewModel: MockDataViewModel = hiltViewModel()
+    val isMockEnabled by viewModel.isMockEnabled.collectAsState()
+    if (!isMockEnabled) return
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFFFF6600))
+            .background(Color(0xFF0F2A33))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Filled.Science,
             contentDescription = null,
-            tint = Color.White,
+            tint = Color(0xFF31D8F0),
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "MOCK DATA — No real OBD adapter. Set MOCK_OBD=false in build.gradle.kts to use hardware.",
-            color = Color.White,
+            text = "MOCK DATA — Simulated OBD. Toggle off in Admin \u2192 Mock Data to use real hardware.",
+            color = Color(0xFFB4BCCA),
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp,
             modifier = Modifier.weight(1f),

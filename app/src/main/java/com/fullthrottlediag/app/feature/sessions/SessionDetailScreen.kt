@@ -12,6 +12,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +34,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -63,21 +68,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.text.DateFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.CommonRepairActions
 import com.fullthrottlediag.app.core.model.OdbReading
@@ -86,6 +96,7 @@ import com.fullthrottlediag.app.ui.components.ChartSeries
 import com.fullthrottlediag.app.ui.components.FtdLineChart
 import com.fullthrottlediag.app.ui.components.FtdMarkdown
 import com.fullthrottlediag.app.ui.components.ObdConnectionBar
+import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdNumericStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,10 +104,8 @@ import com.fullthrottlediag.app.ui.theme.FtdNumericStyle
 fun SessionDetailScreen(
     sessionId: Int,
     onBack: () -> Unit,
-    onDeepDive: () -> Unit,
     onAiAnalyze: () -> Unit,
     onOpenLiveData: () -> Unit,
-    onInvestigate: () -> Unit = {},
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
     TrackScreen("session_detail")
@@ -106,6 +115,9 @@ fun SessionDetailScreen(
     val recordingState by viewModel.recordingState.collectAsState()
     val obdState by viewModel.obdBluetoothState.collectAsState()
     val obdErr by viewModel.obdConnectError.collectAsState()
+    val authorizations by viewModel.authorizations.collectAsState()
+    val recordingSampleCount by viewModel.recordingSampleCount.collectAsState()
+    val lastRecordingPostedAtMs by viewModel.lastRecordingPostedAtMs.collectAsState()
 
     var obdPermissionHint by remember { mutableStateOf<String?>(null) }
     val api31BtPermissions = remember {
@@ -130,6 +142,11 @@ fun SessionDetailScreen(
         }
     }
     fun tryConnectObd() {
+        if (MockObdConfig.enabled) {
+            obdPermissionHint = null
+            viewModel.connectObd("")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (allApi31BtGranted()) {
                 obdPermissionHint = null
@@ -198,13 +215,10 @@ fun SessionDetailScreen(
                     }
                 },
                 actions = {
-                    if (session != null && session!!.status != "complete") {
+                    if (session != null) {
                         IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(Icons.Filled.Delete, "Delete session", tint = MaterialTheme.colorScheme.error)
                         }
-                    }
-                    IconButton(onClick = onDeepDive) {
-                        Icon(Icons.Filled.Analytics, "Deep Dive")
                     }
                 },
             )
@@ -233,24 +247,15 @@ fun SessionDetailScreen(
                 }
                 session != null -> {
                     val s = session!!
-                    val canAiAnalyze = s.readings.isNotEmpty() ||
-                        obdState == ObdBluetoothService.BtState.Connected
+                    val canAiAnalyze = s.readings.isNotEmpty()
+                    val isActive = s.status != "complete"
+                    var visibleReadingCount by remember { mutableIntStateOf(5) }
+
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (s.status != "complete") {
-                            item {
-                                RecordingCard(
-                                    isRecording = isRecording,
-                                    onToggleRecord = {
-                                        if (isRecording) viewModel.stopRecording()
-                                        else viewModel.startRecording(sessionId)
-                                    },
-                                )
-                            }
-                        }
-
+                        // Vehicle info card
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(
@@ -279,6 +284,7 @@ fun SessionDetailScreen(
                                         createdAt = s.createdAt,
                                         completedAt = s.completedAt,
                                         status = s.status,
+                                        autoClosedAt = s.autoClosedAt,
                                     )
                                     if (!s.customerConcern.isNullOrBlank()) {
                                         Spacer(Modifier.height(8.dp))
@@ -289,17 +295,110 @@ fun SessionDetailScreen(
                             }
                         }
 
+                        // Primary action bar — always visible near top
                         item {
-                            ObdInlineCard(
-                                obdState = obdState,
-                                obdErr = obdErr,
-                                permissionHint = obdPermissionHint,
-                                onTryConnect = { tryConnectObd() },
-                                onDisconnect = { viewModel.disconnectObd() },
-                                onOpenLiveData = onOpenLiveData,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (isActive) {
+                                    Button(
+                                        onClick = onOpenLiveData,
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Cable, null, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Full-Screen Live Data & Pairing", fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        ),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                if (s.autoClosedAt != null) "Session Auto-Closed" else "Session Completed",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            )
+                                            Text(
+                                                "Live streaming unavailable",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val hasAiAnalysis = !s.aiSummary.isNullOrBlank()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = onAiAnalyze,
+                                        enabled = canAiAnalyze,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp).clip(CircleShape),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (hasAiAnalysis) "Continue with Leroy" else "Analyze with Leroy")
+                                    }
+                                    if (isActive) {
+                                        OutlinedButton(
+                                            onClick = { showOutcomeSheet = true },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Complete Session")
+                                        }
+                                    }
+                                }
+
+                                if (!canAiAnalyze && isActive) {
+                                    Text(
+                                        "Record live data to capture at least one reading, then Analyze with Leroy becomes available.",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                    )
+                                }
+                            }
                         }
 
+                        // Recording card (active sessions only)
+                        if (isActive) {
+                            item {
+                                RecordingCard(
+                                    isRecording = isRecording,
+                                    samplesPosted = recordingSampleCount,
+                                    lastPostedAtMs = lastRecordingPostedAtMs,
+                                    onToggleRecord = {
+                                        if (isRecording) viewModel.stopRecording()
+                                        else viewModel.startRecording(sessionId)
+                                    },
+                                )
+                            }
+                        }
+
+                        // OBD adapter card (active sessions only)
+                        if (isActive) {
+                            item {
+                                ObdInlineCard(
+                                    obdState = obdState,
+                                    obdErr = obdErr,
+                                    permissionHint = obdPermissionHint,
+                                    onTryConnect = { tryConnectObd() },
+                                    onDisconnect = { viewModel.disconnectObd() },
+                                    onOpenLiveData = onOpenLiveData,
+                                )
+                            }
+                        }
+
+                        // Readings header
                         item {
                             Text(
                                 "Readings (${s.readings.size})",
@@ -321,8 +420,11 @@ fun SessionDetailScreen(
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
                                     Text(
-                                        "No readings yet. Connect your OBD adapter (use Live Data to pair), " +
-                                            "then return here and tap Record to capture live data into this session.",
+                                        if (isActive)
+                                            "No readings yet. Connect your OBD adapter (use Live Data to pair), " +
+                                                "then return here and tap Record to capture live data into this session."
+                                        else
+                                            "No readings were captured during this session.",
                                         modifier = Modifier.padding(16.dp),
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -332,8 +434,23 @@ fun SessionDetailScreen(
                             }
                         }
 
-                        items(s.readings, key = { it.id }) { reading ->
+                        // Paginated readings — show visibleReadingCount at a time
+                        val visibleReadings = s.readings.take(visibleReadingCount)
+                        items(visibleReadings, key = { it.id }) { reading ->
                             ReadingCard(reading = reading)
+                        }
+
+                        if (s.readings.size > visibleReadingCount) {
+                            val remaining = s.readings.size - visibleReadingCount
+                            val nextBatch = minOf(10, remaining)
+                            item {
+                                TextButton(
+                                    onClick = { visibleReadingCount += nextBatch },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Show $nextBatch more ($remaining remaining)")
+                                }
+                            }
                         }
 
                         if (!s.maintenanceRecommendations.isNullOrBlank()) {
@@ -362,22 +479,19 @@ fun SessionDetailScreen(
 
                         if (!s.aiSummary.isNullOrBlank()) {
                             item {
-                                Spacer(Modifier.height(4.dp))
-                                Text("AI Analysis", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                                Spacer(Modifier.height(4.dp))
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                ) {
-                                    FtdMarkdown(
-                                        content = s.aiSummary,
-                                        modifier = Modifier.padding(12.dp),
-                                        aiDiagnosticLayout = true,
-                                    )
-                                }
+                                AiAnalysisSummaryCard(
+                                    aiSummary = s.aiSummary!!,
+                                    onContinue = onAiAnalyze,
+                                )
+                            }
+                        }
+
+                        // Authorization status cards
+                        if (authorizations.isNotEmpty()) {
+                            items(authorizations, key = { "auth-${it.id}" }) { auth ->
+                                com.fullthrottlediag.app.feature.authorize.AuthorizationStatusCard(
+                                    authorization = auth,
+                                )
                             }
                         }
 
@@ -387,68 +501,6 @@ fun SessionDetailScreen(
                                     repairActions = s.repairActions,
                                     resolved = s.repairResolved,
                                     notes = s.repairNotes,
-                                )
-                            }
-                        }
-
-                        item {
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (s.status != "complete") {
-                                    Button(
-                                        onClick = onAiAnalyze,
-                                        enabled = canAiAnalyze,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("AI Analyze")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showOutcomeSheet = true },
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("Complete")
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = onAiAnalyze,
-                                        enabled = canAiAnalyze,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("AI Analyze")
-                                    }
-                                    OutlinedButton(
-                                        onClick = onDeepDive,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("Deep Dive")
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = onInvestigate,
-                                    enabled = canAiAnalyze,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("AI Investigate")
-                                }
-                            }
-                        }
-                        if (!canAiAnalyze) {
-                            item {
-                                Text(
-                                    "Connect an OBD adapter above or record at least one reading to run AI analysis.",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    ),
                                 )
                             }
                         }
@@ -527,6 +579,8 @@ private fun ObdInlineCard(
 @Composable
 private fun RecordingCard(
     isRecording: Boolean,
+    samplesPosted: Int,
+    lastPostedAtMs: Long?,
     onToggleRecord: () -> Unit,
 ) {
     val transition = rememberInfiniteTransition(label = "rec")
@@ -567,12 +621,36 @@ private fun RecordingCard(
                         if (isRecording) "Recording live OBD data" else "Record live data",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     )
-                    Text(
-                        "Posts a snapshot about every 5 seconds while connected.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                    )
+                    when {
+                        isRecording && samplesPosted > 0 -> {
+                            val timeStr = lastPostedAtMs?.let {
+                                DateFormat.getTimeInstance(DateFormat.MEDIUM).format(it)
+                            } ?: "—"
+                            Text(
+                                "$samplesPosted sample(s) posted · last at $timeStr",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            )
+                        }
+                        isRecording -> {
+                            Text(
+                                "Waiting for OBD frames… Connect the adapter above (mock mode connects automatically when you tap Record).",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            )
+                        }
+                        else -> {
+                            Text(
+                                "Posts a snapshot about every 5 seconds while the adapter is connected.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
             Button(onClick = onToggleRecord) {
@@ -583,7 +661,7 @@ private fun RecordingCard(
 }
 
 private val sessionChartColors = listOf(
-    Color(0xFF4CAF50), Color(0xFFF44336), Color(0xFF2196F3), Color(0xFFFF9800),
+    Color(0xFF31D8F0), Color(0xFF23C96B), Color(0xFF25E3D8), Color(0xFFD7A63A),
 )
 
 @Composable
@@ -608,6 +686,7 @@ private fun ReadingsChartSection(readings: List<OdbReading>) {
                     ChartSeries("RPM/100", "", sessionChartColors[2], readings.map { it.rpm?.div(100.0) }),
                     ChartSeries("Coolant", "°C", sessionChartColors[1], readings.map { it.coolantTemp }),
                 ),
+                showStats = true,
             )
         }
     }
@@ -672,6 +751,7 @@ private fun SessionTimingRow(
     createdAt: String?,
     completedAt: String?,
     status: String,
+    autoClosedAt: Long? = null,
 ) {
     val fmt = DateTimeFormatter.ofPattern("MMM d, yyyy · h:mm a").withZone(ZoneId.systemDefault())
 
@@ -699,9 +779,10 @@ private fun SessionTimingRow(
             )
         }
         if (status == "complete" && completedInstant != null) {
+            val label = if (autoClosedAt != null) "Auto-closed" else "Completed"
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Completed: ${fmt.format(completedInstant)}",
+                    "$label: ${fmt.format(completedInstant)}",
                     style = MaterialTheme.typography.bodySmall.copy(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
@@ -760,6 +841,58 @@ private fun RepairOutcomeCard(
                 Spacer(Modifier.height(8.dp))
                 Text("Notes:", style = MaterialTheme.typography.labelSmall)
                 Text(notes, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiAnalysisSummaryCard(
+    aiSummary: String,
+    onContinue: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp).clip(CircleShape),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Leroy's Analysis",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            FtdMarkdown(
+                content = aiSummary,
+                modifier = Modifier.fillMaxWidth(),
+                aiDiagnosticLayout = true,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onContinue,
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+            ) {
+                Image(
+                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp).clip(CircleShape),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Continue Diagnosis with Leroy")
             }
         }
     }

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -105,6 +106,7 @@ class DiagnosticWorkflowManager @Inject constructor(
                 when (current) {
                     is WorkflowState.LiveDataActive,
                     is WorkflowState.AiAnalysisRunning,
+                    is WorkflowState.LeroyActive,
                     is WorkflowState.InitialScanRunning -> {
                         val sid = current.sessionId ?: return
                         _state.value = WorkflowState.Paused(sid, PauseReason.BT_LOST)
@@ -187,12 +189,18 @@ class DiagnosticWorkflowManager @Inject constructor(
             }
             is FtdResult.Error -> {
                 Timber.tag(TAG).w("Auto-create session failed: code=${result.code} msg=${result.message}")
-                if (!result.isAuthError()) {
+                if (result.isAuthError()) {
+                    // Auth expired — OkHttp Authenticator already called logout().
+                    // Set a non-recoverable error so the spinner clears while waiting for
+                    // the isLoggedIn StateFlow to navigate to Login.
+                    _state.value = WorkflowState.ConnectionError(
+                        "Session expired. Please log in again.", recoverable = false,
+                    )
+                } else {
                     _state.value = WorkflowState.ConnectionError(
                         "Session creation failed: ${result.message}", recoverable = true,
                     )
                 }
-                // auth error: isLoggedIn StateFlow will redirect to Login; don't show ConnectionError
             }
             else -> {}
         }
@@ -201,8 +209,19 @@ class DiagnosticWorkflowManager @Inject constructor(
     private suspend fun runInitialScan(sessionId: Int) {
         Timber.tag(TAG).i("Running initial health scan for session=$sessionId")
 
+        _state.value = WorkflowState.InitialScanRunning(sessionId)
+
         val dtcResult = obdService.dtcResult.value
+        _state.value = WorkflowState.InitialScanRunning(
+            sessionId,
+            ScanProgress(dtcsRead = true),
+        )
+
         val baselineVoltage = obdService.frameFlow.replayCache.lastOrNull()?.voltage
+        _state.value = WorkflowState.InitialScanRunning(
+            sessionId,
+            ScanProgress(dtcsRead = true, baselineVoltageRead = baselineVoltage != null),
+        )
 
         _baselineScan.value = BaselineScanSnapshot(
             dtcStored = dtcResult.stored,
@@ -212,8 +231,6 @@ class DiagnosticWorkflowManager @Inject constructor(
             baselineVoltage = baselineVoltage,
         )
 
-        // Transition to LiveDataActive immediately so the user sees live PIDs.
-        // Readiness monitors are fetched in the background without blocking.
         _state.value = WorkflowState.LiveDataActive(sessionId)
         Timber.tag(TAG).i("Live data active for session=$sessionId, reading readiness in background")
 
@@ -255,6 +272,27 @@ class DiagnosticWorkflowManager @Inject constructor(
         reconnectJob?.cancel()
         _state.value = WorkflowState.SessionReview(sid)
         Timber.tag(TAG).i("Session $sid moved to review")
+    }
+
+    /**
+     * If the workflow is in [WorkflowState.SessionReview] or [WorkflowState.Paused] but the
+     * session is still active in local storage, restore [WorkflowState.LiveDataActive] so
+     * returning to Diagnose resumes the in-progress session instead of showing review/paused.
+     */
+    suspend fun resumeToLiveDataIfSessionStillActive() = withContext(Dispatchers.IO) {
+        val current = _state.value
+        val sid = when (current) {
+            is WorkflowState.SessionReview -> current.sid
+            is WorkflowState.Paused -> current.sid
+            else -> return@withContext
+        }
+        val session = diagRepo.getCachedSession(sid) ?: return@withContext
+        if (session.status == "complete") return@withContext
+        reconnectJob?.cancel()
+        val dbReadingCount = session.readings.size
+        readingCount = dbReadingCount
+        _state.value = WorkflowState.LiveDataActive(sid, dbReadingCount)
+        Timber.tag(TAG).i("Resumed LiveDataActive for session $sid (from ${current::class.simpleName}, readings=$dbReadingCount)")
     }
 
     fun closeSession() {

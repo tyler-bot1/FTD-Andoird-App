@@ -1,6 +1,7 @@
 package com.fullthrottlediag.app.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -20,9 +21,9 @@ import com.fullthrottlediag.app.feature.sessions.NewSessionScreen
 import com.fullthrottlediag.app.feature.sessions.SessionDetailScreen
 import com.fullthrottlediag.app.feature.sessions.SessionsScreen
 import com.fullthrottlediag.app.feature.settings.SettingsScreen
-import com.fullthrottlediag.app.feature.ai.AiAnalysisScreen
-import com.fullthrottlediag.app.feature.deepdive.DeepDiveScreen
-import com.fullthrottlediag.app.feature.investigation.InvestigationScreen
+import com.fullthrottlediag.app.feature.hub.DiagnosticHubScreen
+import com.fullthrottlediag.app.feature.leroy.LeroyChatScreen
+import com.fullthrottlediag.app.feature.leroy.LeroyScreen
 import com.fullthrottlediag.app.feature.workflow.WorkflowScreen
 
 @Composable
@@ -36,7 +37,7 @@ fun FtdNavGraph(
         composable(Screen.Login.route) {
             LoginScreen(
                 onLoginSuccess = {
-                    navController.navigate(Screen.Dashboard.route) {
+                    navController.navigate(Screen.DiagnosticHub.route) {
                         popUpTo(Screen.Login.route) { inclusive = true }
                     }
                 }
@@ -54,15 +55,15 @@ fun FtdNavGraph(
                 onNavigateToSettings   = { navController.navigate(Screen.Settings.route) },
                 onNavigateToAdmin      = { navController.navigate(Screen.Admin.route) },
                 onSessionClick         = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
-                onDeepDiveTool = {
+                onAnalyzeWithLeroy = {
                     val active = sessions.firstOrNull { it.status != "complete" }
                     if (active != null) {
-                        navController.navigate(Screen.DeepDive.withId(active.id))
+                        navController.navigate(Screen.Leroy.withId(active.id))
                     } else {
                         navController.navigate(Screen.Sessions.route)
                     }
                 },
-                onNavigateToWorkflow = { navController.navigate(Screen.Workflow.route) },
+                onNavigateToWorkflow = { navController.navigate(Screen.DiagnosticHub.route) },
                 viewModel = dashboardViewModel,
             )
         }
@@ -87,10 +88,10 @@ fun FtdNavGraph(
         }
 
         composable(
-            route = Screen.AiAnalysis.route,
+            route = Screen.Leroy.route,
             arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
         ) {
-            AiAnalysisScreen(onBack = { navController.popBackStack() })
+            LeroyScreen(onBack = { navController.popBackStack() })
         }
 
         composable(
@@ -101,10 +102,8 @@ fun FtdNavGraph(
             SessionDetailScreen(
                 sessionId = sessionId,
                 onBack = { navController.popBackStack() },
-                onDeepDive = { navController.navigate(Screen.DeepDive.withId(sessionId)) },
-                onAiAnalyze = { navController.navigate(Screen.AiAnalysis.withId(sessionId)) },
+                onAiAnalyze = { navController.navigate(Screen.Leroy.withId(sessionId)) },
                 onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
-                onInvestigate = { navController.navigate(Screen.Investigation.withId(sessionId)) },
             )
         }
 
@@ -112,12 +111,33 @@ fun FtdNavGraph(
             WorkflowScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToSession = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
-                onNavigateToAiAnalysis = { id -> navController.navigate(Screen.AiAnalysis.withId(id)) },
+                onNavigateToAiAnalysis = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+            )
+        }
+
+        composable(Screen.DiagnosticHub.route) {
+            DiagnosticHubScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToSession = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
+                onNavigateToAiAnalysis = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+                onNavigateToInvestigation = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+                onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
+                onNavigateToCodes = { navController.navigate(Screen.DtcLookup.route) },
             )
         }
 
         composable(Screen.LiveData.route) {
-            LiveDataScreen()
+            val dashVm = hiltViewModel<DashboardViewModel>()
+            val allSessions by dashVm.sessions.collectAsState()
+            LiveDataScreen(
+                onBack = { navController.popBackStack() },
+                onAnalyzeNow = {
+                    val active = allSessions.firstOrNull { it.status != "complete" }
+                    if (active != null) {
+                        navController.navigate(Screen.Leroy.withId(active.id))
+                    }
+                },
+            )
         }
 
         composable(Screen.DtcLookup.route) {
@@ -141,23 +161,16 @@ fun FtdNavGraph(
         }
 
         composable(
-            route = Screen.DeepDive.route,
-            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
-        ) { backStack ->
-            val sessionId = backStack.arguments?.getInt("sessionId") ?: return@composable
-            DeepDiveScreen(
-                sessionId = sessionId,
-                onBack = { navController.popBackStack() },
-                onAiAnalyze = { navController.navigate(Screen.AiAnalysis.withId(sessionId)) },
-                onInvestigate = { navController.navigate(Screen.Investigation.withId(sessionId)) },
-            )
+            route = Screen.LeroyChat.route,
+            arguments = listOf(
+                navArgument("sessionId") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                },
+            ),
+        ) {
+            LeroyChatScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(
-            route = Screen.Investigation.route,
-            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
-        ) {
-            InvestigationScreen(onBack = { navController.popBackStack() })
-        }
     }
 }

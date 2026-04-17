@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,6 +78,7 @@ fun NewSessionScreen(
     var vehicleYear by remember { mutableStateOf("") }
     var vehicleVin by remember { mutableStateOf("") }
     var concern by remember { mutableStateOf("") }
+    var selectedSymptoms by remember { mutableStateOf(setOf<String>()) }
     var showVinScan by remember { mutableStateOf(false) }
 
     val uiState by viewModel.uiState.collectAsState()
@@ -309,6 +313,35 @@ fun NewSessionScreen(
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
             )
+            Text(
+                "Symptom (optional)",
+                style = MaterialTheme.typography.labelLarge.copy(color = MaterialTheme.colorScheme.primary),
+            )
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val symptoms = listOf(
+                    "No start", "Rough idle", "Misfire", "Stalling",
+                    "Poor fuel economy", "Overheating", "Reduced power",
+                    "Check engine light", "Electrical issue", "Noise/vibration",
+                    "Transmission slip", "A/C not working", "Battery/charging",
+                )
+                symptoms.forEach { symptom ->
+                    val selected = symptom in selectedSymptoms
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            selectedSymptoms = if (selected) selectedSymptoms - symptom
+                                else selectedSymptoms + symptom
+                        },
+                        label = { Text(symptom, style = MaterialTheme.typography.bodySmall) },
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = concern,
                 onValueChange = {
@@ -375,7 +408,15 @@ fun NewSessionScreen(
                             vehicleModel = vehicleModel.trim(),
                             vehicleYear = yearInt ?: 0,
                             vehicleVin = vehicleVin.takeIf { it.isNotBlank() },
-                            customerConcern = concern.takeIf { it.isNotBlank() },
+                            customerConcern = buildString {
+                                if (selectedSymptoms.isNotEmpty()) {
+                                    append("Symptoms: ${selectedSymptoms.joinToString(", ")}")
+                                }
+                                if (concern.isNotBlank()) {
+                                    if (isNotEmpty()) append(". ")
+                                    append(concern.trim())
+                                }
+                            }.takeIf { it.isNotBlank() },
                         ),
                         onCreated = onSessionCreated,
                     )

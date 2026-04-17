@@ -154,8 +154,12 @@ class ObdBluetoothService @Inject constructor(
             _connectedAdapterName.value = "Mock OBD Adapter"
             delay(400)
             _dtcResult.value = DtcReadResult()
-            _state.value = BtState.Connected
+            // Emit the initial frame BEFORE setting Connected so the replay cache
+            // is populated by the time Compose observes btState == Connected.
+            // This prevents a single-frame window where btState=Connected but
+            // liveFrame==null, which shows the "Starting live updates…" spinner.
             _frameFlow.emit(ObdFrame(dtcCodes = emptyList()))
+            _state.value = BtState.Connected
             startMockPolling()
             return@withContext
         }
@@ -223,8 +227,10 @@ class ObdBluetoothService @Inject constructor(
             fetchDtcs()
             val dtcDone = System.currentTimeMillis()
 
-            _state.value = BtState.Connected
+            // Emit the initial frame BEFORE setting Connected so the replay cache
+            // is populated by the time Compose observes btState == Connected.
             _frameFlow.emit(ObdFrame(dtcCodes = _dtcResult.value.all))
+            _state.value = BtState.Connected
             Timber.tag(TAG).i("handshake done — init=${initDone - handshakeStart}ms dtc=${dtcDone - initDone}ms total=${dtcDone - handshakeStart}ms, starting poll")
             startPolling()
         } catch (e: SecurityException) {
@@ -456,6 +462,42 @@ class ObdBluetoothService @Inject constructor(
         }
     }
 
+    /**
+     * Read OBD2 Mode 02 freeze frame data — sensor values captured when the DTC set.
+     * Returns a map of PID names to values. Best-effort: returns empty map on failure.
+     */
+    fun readFreezeFrame(): Map<String, Double> {
+        if (MockObdConfig.enabled) {
+            return mapOf("rpm" to 780.0, "coolant_temp" to 195.0, "speed" to 0.0, "engine_load" to 32.5)
+        }
+        if (_state.value != BtState.Connected) return emptyMap()
+        adapterLock.lock()
+        try {
+            val result = mutableMapOf<String, Double>()
+            fun readFfPid(pid: String, name: String, parser: (String) -> Double?) {
+                try {
+                    val raw = sendCommand("02$pid", timeoutMs = 2000, abortLinkOnIo = false) ?: return
+                    if (raw.contains("NO DATA", ignoreCase = true)) return
+                    parser(raw)?.let { result[name] = it }
+                } catch (_: Exception) {}
+            }
+            readFfPid("0C", "rpm") { ObdProtocol.parseRpm(it) }
+            readFfPid("0D", "speed") { ObdProtocol.parseSpeed(it) }
+            readFfPid("05", "coolant_temp") { ObdProtocol.parseCoolantTemp(it) }
+            readFfPid("04", "engine_load") { ObdProtocol.parseEngineLoad(it) }
+            readFfPid("06", "stft_bank1") { ObdProtocol.parseFuelTrim(it) }
+            readFfPid("07", "ltft_bank1") { ObdProtocol.parseFuelTrimPid(it, "07") }
+            readFfPid("0B", "fuel_pressure") { ObdProtocol.parseFuelPressure(it) }
+            Timber.tag(TAG).i("Freeze frame read: ${result.size} PIDs captured")
+            return result
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Freeze frame read failed")
+            return emptyMap()
+        } finally {
+            adapterLock.unlock()
+        }
+    }
+
     private fun initElm327() {
         ObdProtocol.INIT_COMMANDS.forEach { cmd ->
             try {
@@ -629,6 +671,52 @@ class ObdBluetoothService @Inject constructor(
             null
         }
     }
+
+    // ── Focused sensor capture (for Leroy tool calls) ─────────────────────────
+
+    data class CaptureResult(
+        val frames: List<ObdFrame>,
+        val durationMs: Long,
+        val signals: List<String>,
+    )
+
+    suspend fun captureSensorSequence(
+        signals: List<String> = emptyList(),
+        durationMs: Long = 10_000L,
+    ): CaptureResult {
+        val captured = mutableListOf<ObdFrame>()
+        val startMs = System.currentTimeMillis()
+        val endMs = startMs + durationMs
+
+        if (MockObdConfig.enabled) {
+            while (System.currentTimeMillis() < endMs) {
+                captured.add(MockObdFrameSource.nextFrame())
+                delay(400L)
+            }
+        } else if (_state.value == BtState.Connected) {
+            while (System.currentTimeMillis() < endMs && _state.value == BtState.Connected) {
+                val frame = withContext(Dispatchers.IO) { pollFrame() }
+                if (frame != null) captured.add(frame)
+                delay(POLL_DELAY)
+            }
+        }
+
+        val actualDuration = System.currentTimeMillis() - startMs
+        Timber.tag(TAG).i("captureSensorSequence completed: ${captured.size} frames in ${actualDuration}ms signals=$signals")
+        return CaptureResult(captured, actualDuration, signals)
+    }
+
+    // Guided diagnostic tests live in [ObdGuidedTestRunner]. [runGuidedTest] is a thin
+    // entry point so existing call sites (LeroyViewModel) don't need to change.
+
+    private val guidedTestRunner = ObdGuidedTestRunner { signals, durationMs ->
+        captureSensorSequence(signals, durationMs)
+    }
+
+    suspend fun runGuidedTest(
+        testName: String,
+        parameters: Map<String, String> = emptyMap(),
+    ): ObdGuidedTestRunner.GuidedTestResult = guidedTestRunner.run(testName, parameters)
 
     private fun closeStreams() {
         try { inputStream?.close() }  catch (_: Exception) {}

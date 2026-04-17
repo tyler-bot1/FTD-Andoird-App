@@ -22,6 +22,8 @@ data class DiagnosticSession(
     val repairNotes: String? = null,
     val createdAt: String? = null,
     val completedAt: String? = null,
+    val autoClosedAt: Long? = null,
+    @SerialName("leroy_run_id") val leroyRunId: String? = null,
     val readings: List<OdbReading> = emptyList(),
 )
 

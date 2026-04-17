@@ -1,5 +1,6 @@
 package com.fullthrottlediag.app.core.repository
 
+import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.api.FtdApiService
 import com.fullthrottlediag.app.core.api.GoogleAuthRequest
 import com.fullthrottlediag.app.core.api.LoginRequest
@@ -119,6 +120,18 @@ class AuthRepository @Inject constructor(
             Timber.tag("Auth").e(e, "token refresh network error")
             false
         }
+    }
+
+    /** Debug-only: bypasses real auth and sets a mock logged-in state. No-op in release. */
+    fun mockLogin() {
+        if (!BuildConfig.DEBUG) return
+        tokenStore.saveToken("DEBUG_MOCK_TOKEN")
+        _currentUser.value = User(
+            id = 0, shopId = null, shopName = "Debug Shop",
+            username = "debug_user", displayName = "Debug User", role = "admin",
+        )
+        _isLoggedIn.value = true
+        Timber.tag("Auth").i("MOCK LOGIN — debug mode, auth bypassed")
     }
 
     fun logout() {

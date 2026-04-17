@@ -51,8 +51,13 @@ data class StreamToken(val token: String)
 data class StructuredDiagnosis(
     val summary: String = "",
     val urgency: String = "low",
+    val customerConcern: String = "",
     val likelyCauses: List<DiagnosisCause> = emptyList(),
     val nextSteps: List<String> = emptyList(),
+    val reasoningChain: List<String> = emptyList(),
+    val supportingSignals: List<String> = emptyList(),
+    val recommendedTests: List<String> = emptyList(),
+    val escalateToDeepAnalysis: Boolean = false,
     val rawMarkdown: String? = null,
 )
 
@@ -60,4 +65,5 @@ data class StructuredDiagnosis(
 data class DiagnosisCause(
     val description: String,
     val confidence: Double = 0.0,
+    val supportingEvidence: List<String> = emptyList(),
 )

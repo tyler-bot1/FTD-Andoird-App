@@ -1,0 +1,6 @@
+﻿"ScenarioId","Label","SessionId","ReadingsPosted","ReadingsOnServer","AnalyzeHttp","ElapsedMs","StreamMs","SseDataLines","ResponseChars","ThemeHitRatePct","ThemesExpected","ThemesHit","DiagnosisPlausible","Notes"
+"S1","2016 Toyota Prius â€” lean / vacuum leak pattern","54","5","5","200","167718","166641","425","29735","100","vacuum,lean,trim,P0171,air,intake","vacuum,lean,trim,P0171,air,intake","True",""
+"S2","2013 BMW 328i â€” misfire pattern","55","5","5","200","174099","172711","424","30611","100","misfire,coil,spark,P0303,cylinder,ignition","misfire,coil,spark,P0303,cylinder,ignition","True",""
+"S3","2019 RAM 1500 â€” rich / fuel trim negative","56","5","5","200","171690","170537","419","29352","100","rich,fuel,P0172,injector,pressure,trim","rich,fuel,P0172,injector,pressure,trim","True",""
+"S4","2020 Subaru Forester â€” overheating / cooling","57","5","5","200","173138","171954","441","31335","100","coolant,temp,thermostat,overheat,fan,P0128","coolant,temp,thermostat,overheat,fan,P0128","True",""
+"S5","2011 VW Jetta TDI â€” underboost / low power","58","5","5","200","182583","181204","453","30841","100","boost,turbo,P0299,intercooler,vacuum,intake","boost,turbo,P0299,intercooler,vacuum,intake","True",""

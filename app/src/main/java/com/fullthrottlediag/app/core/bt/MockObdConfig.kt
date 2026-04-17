@@ -11,11 +11,21 @@ import com.fullthrottlediag.app.BuildConfig
  * realistic simulated OBD frames so you can develop on an Android
  * emulator without a physical adapter.
  *
- * TO DISABLE: set MOCK_OBD=false in app/build.gradle.kts
- *             (debug buildConfigField) or flip the constant below.
+ * Build-time default: set MOCK_OBD in app/build.gradle.kts.
+ * Runtime override:   [MockDataManager] writes [runtimeOverride] so
+ *                     the admin toggle takes effect immediately across
+ *                     the entire app without a rebuild.
  *
- * Never ships to release — BuildConfig.DEBUG guard prevents it.
+ * Never active in release — BuildConfig.DEBUG guard prevents it.
  */
 object MockObdConfig {
-    val enabled: Boolean = BuildConfig.DEBUG && BuildConfig.MOCK_OBD
+    /**
+     * Set by [MockDataManager] on startup and whenever the admin toggles
+     * mock mode. Null means "use the build-time default".
+     */
+    @Volatile
+    internal var runtimeOverride: Boolean? = null
+
+    val enabled: Boolean
+        get() = runtimeOverride ?: (BuildConfig.DEBUG && BuildConfig.MOCK_OBD)
 }

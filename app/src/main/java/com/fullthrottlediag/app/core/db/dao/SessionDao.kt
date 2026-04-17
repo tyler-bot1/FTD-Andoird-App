@@ -12,6 +12,9 @@ interface SessionDao {
     @Query("SELECT * FROM sessions ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<SessionEntity>>
 
+    @Query("SELECT * FROM sessions ORDER BY createdAt DESC")
+    suspend fun getAllNow(): List<SessionEntity>
+
     @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Int): SessionEntity?
 
@@ -27,9 +30,9 @@ interface SessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(session: SessionEntity)
 
+    @Query("UPDATE sessions SET leroyRunId = :leroyRunId WHERE id = :sessionId")
+    suspend fun updateLeroyRunId(sessionId: Int, leroyRunId: String)
+
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun delete(id: Int)
-
-    @Query("DELETE FROM sessions")
-    suspend fun deleteAll()
 }

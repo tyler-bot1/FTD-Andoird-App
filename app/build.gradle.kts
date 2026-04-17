@@ -1,3 +1,6 @@
+import java.text.SimpleDateFormat
+import java.util.Date
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -11,12 +14,17 @@ android {
     namespace = "com.fullthrottlediag.app"
     compileSdk = 36
 
+    // Auto-generated build number: timestamp-based, unique per build
+    val buildNumber: String = SimpleDateFormat("yy.MM.dd.HHmm").format(Date())
+    val buildVersionCode: Int = ((System.currentTimeMillis() / 1000L - 1735689600L) / 60L).toInt()
+
     defaultConfig {
         applicationId = "com.fullthrottlediag.app"
         minSdk = 26          // EncryptedSharedPreferences works reliably from API 26+
         targetSdk = 35
-        versionCode = 1
+        versionCode = buildVersionCode
         versionName = "1.0.0-native"
+        buildConfigField("String", "BUILD_NUMBER", "\"$buildNumber\"")
 
         // Inject build-time API base URL — override in gradle.properties for prod
         buildConfigField("String", "API_BASE_URL",
@@ -34,7 +42,7 @@ android {
             isDebuggable = true
             applicationIdSuffix = ".debug"
             // ── MOCK OBD ── set to false to use a real BT adapter in debug builds
-            buildConfigField("boolean", "MOCK_OBD", "true")
+            buildConfigField("boolean", "MOCK_OBD", "false")
         }
         release {
             isMinifyEnabled = true
@@ -88,6 +96,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
     implementation(libs.markdown.renderer.android)
+    implementation(libs.markdown.renderer.m3)
     implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
 
@@ -108,8 +117,6 @@ dependencies {
     // Core
     implementation(libs.core.ktx)
     implementation(libs.splashscreen)
-    implementation(libs.coil.compose)
-    implementation(libs.jwt.decode)
 
     // Observability
     implementation(libs.timber)

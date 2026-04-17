@@ -29,9 +29,6 @@
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }
 
-# JWT decode
--keep class com.auth0.android.jwt.** { *; }
-
 # ML Kit (VIN OCR)
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**

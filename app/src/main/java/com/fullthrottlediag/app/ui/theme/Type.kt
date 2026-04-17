@@ -14,6 +14,33 @@ val FtdNumericStyle = TextStyle(
     fontFeatureSettings = "tnum",
 )
 
+/** Compact uppercase tile label — "ENGINE RPM", "SPEED". Small, very letter-spaced. */
+val FtdHudTileLabel = TextStyle(
+    fontFamily    = FontFamily.Default,
+    fontWeight    = FontWeight.Medium,
+    fontSize      = 9.sp,
+    lineHeight    = 12.sp,
+    letterSpacing = 0.8.sp,
+)
+
+/** Large monospace value inside sensor tiles — "1823", "97.4" */
+val FtdHudTileValue = TextStyle(
+    fontFamily          = FontFamily.Monospace,
+    fontFeatureSettings = "tnum",
+    fontWeight          = FontWeight.Bold,
+    fontSize            = 18.sp,
+    lineHeight          = 22.sp,
+)
+
+/** Small unit label beneath the large value — "RPM", "MPH", "g/s" */
+val FtdHudTileUnit = TextStyle(
+    fontFamily    = FontFamily.Monospace,
+    fontWeight    = FontWeight.Normal,
+    fontSize      = 9.sp,
+    lineHeight    = 12.sp,
+    letterSpacing = 0.4.sp,
+)
+
 /**
  * Uppercase section headers — "ADVANCED TOOLS", "ACTIVE SESSIONS".
  * Use with `text.uppercase()` in composables.

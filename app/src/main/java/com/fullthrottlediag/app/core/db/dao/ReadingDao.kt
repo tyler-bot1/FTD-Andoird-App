@@ -15,6 +15,10 @@ interface ReadingDao {
     @Query("SELECT * FROM readings WHERE sessionId = :sessionId ORDER BY timestamp DESC")
     suspend fun getForSession(sessionId: Int): List<ReadingEntity>
 
+    /** Same ordering as [getForSession]; for sync callers (e.g. cached session merge). */
+    @Query("SELECT * FROM readings WHERE sessionId = :sessionId ORDER BY timestamp DESC")
+    fun getForSessionSync(sessionId: Int): List<ReadingEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(readings: List<ReadingEntity>)
 

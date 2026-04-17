@@ -2,6 +2,7 @@ package com.fullthrottlediag.app.core.repository
 
 import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.api.FtdApiService
+import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.db.dao.ReadingDao
 import com.fullthrottlediag.app.core.db.dao.SessionDao
 import com.fullthrottlediag.app.core.db.entity.ReadingEntity
@@ -14,8 +15,10 @@ import com.fullthrottlediag.app.core.model.OdbReading
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
 import com.fullthrottlediag.app.core.model.StreamToken
+import com.fullthrottlediag.app.core.net.OkHttpSse
 import com.fullthrottlediag.app.core.telemetry.AiUsageTelemetry
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.fullthrottlediag.app.core.util.safeApiCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -36,6 +39,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import timber.log.Timber
 import java.io.IOException
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Singleton
@@ -43,7 +47,7 @@ class DiagnosticRepository @Inject constructor(
     private val api: FtdApiService,
     private val sessionDao: SessionDao,
     private val readingDao: ReadingDao,
-    private val okHttpClient: OkHttpClient,
+    @Named("sse") private val sseHttpClient: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,8 +56,14 @@ class DiagnosticRepository @Inject constructor(
     fun observeSessions(): Flow<List<DiagnosticSession>> =
         sessionDao.observeAll().map { entities -> entities.map { it.toDomain() } }
 
-    fun getCachedSession(id: Int): DiagnosticSession? =
-        sessionDao.getByIdSync(id)?.toDomain()
+    suspend fun observeSessionsSnapshot(): List<DiagnosticSession> =
+        sessionDao.getAllNow().map { it.toDomain() }
+
+    fun getCachedSession(id: Int): DiagnosticSession? {
+        val cached = sessionDao.getByIdSync(id) ?: return null
+        val readings = readingDao.getForSessionSync(id).map { it.toDomain() }
+        return cached.toDomain().copy(readings = readings)
+    }
 
     fun getPastRepairsByVin(vin: String, excludeSessionId: Int): List<DiagnosticSession> {
         if (vin.isBlank()) return emptyList()
@@ -63,7 +73,15 @@ class DiagnosticRepository @Inject constructor(
             .filter { it.repairActions.isNotEmpty() }
     }
 
+    suspend fun updateLeroyRunId(sessionId: Int, leroyRunId: String) {
+        sessionDao.updateLeroyRunId(sessionId, leroyRunId)
+    }
+
     suspend fun syncSessions(): FtdResult<List<DiagnosticSession>> {
+        if (MockObdConfig.enabled) {
+            val local = sessionDao.getAllNow().map { it.toDomain() }
+            return FtdResult.Success(local)
+        }
         return try {
             val response = api.getSessions()
             if (response.isSuccessful) {
@@ -85,6 +103,20 @@ class DiagnosticRepository @Inject constructor(
 
     suspend fun createSession(request: CreateSessionRequest): FtdResult<DiagnosticSession> {
         Timber.tag("Diag").i("createSession vehicle=${request.vehicleMake} ${request.vehicleModel} ${request.vehicleYear}")
+        if (MockObdConfig.enabled) {
+            val mockId = (System.currentTimeMillis() % 100_000).toInt().coerceAtLeast(1)
+            val now = java.time.Instant.now().toString()
+            val mockEntity = SessionEntity(
+                id = mockId, title = request.title,
+                vehicleMake = request.vehicleMake, vehicleModel = request.vehicleModel,
+                vehicleYear = request.vehicleYear, vehicleVin = request.vehicleVin,
+                customerConcern = request.customerConcern, status = "active",
+                aiSummary = null, createdAt = now, completedAt = null,
+            )
+            sessionDao.upsert(mockEntity)
+            Timber.tag("Diag").i("Mock session created id=$mockId")
+            return FtdResult.Success(mockEntity.toDomain())
+        }
         return try {
             val response = api.createSession(request)
             if (response.isSuccessful) {
@@ -105,6 +137,12 @@ class DiagnosticRepository @Inject constructor(
     }
 
     suspend fun getSession(id: Int): FtdResult<DiagnosticSession> {
+        if (MockObdConfig.enabled) {
+            val cached = sessionDao.getById(id)
+                ?: return FtdResult.Error("Mock: session $id not found locally")
+            val readings = readingDao.getForSession(id).map { it.toDomain() }
+            return FtdResult.Success(cached.toDomain().copy(readings = readings))
+        }
         return try {
             val response = api.getSession(id)
             if (response.isSuccessful) {
@@ -130,32 +168,42 @@ class DiagnosticRepository @Inject constructor(
     }
 
     suspend fun deleteSession(id: Int): FtdResult<Unit> {
-        return try {
-            val response = api.deleteSession(id)
-            if (response.isSuccessful) {
-                sessionDao.delete(id)
-                FtdResult.Success(Unit)
-            } else {
-                val code = response.code()
-                FtdResult.Error("Failed to delete session: $code", code = code)
-            }
-        } catch (e: Exception) {
-            FtdResult.Error(e.message ?: "Network error")
+        if (MockObdConfig.enabled) {
+            sessionDao.delete(id)
+            return FtdResult.Success(Unit)
         }
+        val result = safeApiCall(
+            errorPrefix = "Failed to delete session",
+            transform = { },
+        ) { api.deleteSession(id) }
+        if (result is FtdResult.Success) sessionDao.delete(id)
+        return result
     }
 
     suspend fun addReading(sessionId: Int, request: AddReadingRequest): FtdResult<OdbReading> {
+        Timber.tag("API").d("POST /readings sessionId=$sessionId rpm=${request.rpm} speed=${request.speed}")
+        if (MockObdConfig.enabled) {
+            val mockId = newMockReadingId(sessionId)
+            val entity = request.toReadingEntity(mockId, sessionId)
+            readingDao.upsert(entity)
+            Timber.tag("API").d("POST /readings MOCK id=$mockId sessionId=$sessionId")
+            return FtdResult.Success(entity.toDomain())
+        }
         return try {
             val response = api.addReading(sessionId, request)
             if (response.isSuccessful) {
                 val reading = response.body()!!
                 readingDao.upsert(reading.toEntity())
+                Timber.tag("API").d("POST /readings OK id=${reading.id}")
                 FtdResult.Success(reading)
             } else {
                 val code = response.code()
+                val errBody = response.errorBody()?.string()?.take(200)
+                Timber.tag("API").w("POST /readings FAIL status=$code body=$errBody")
                 FtdResult.Error("Failed to add reading: $code", code = code)
             }
         } catch (e: Exception) {
+            Timber.tag("API").e(e, "POST /readings EXCEPTION sessionId=$sessionId")
             FtdResult.Error(e.message ?: "Network error")
         }
     }
@@ -164,11 +212,19 @@ class DiagnosticRepository @Inject constructor(
      * SSE stream from [POST /diagnostics/sessions/{id}/analyze/stream].
      * Each emission is a text token; server ends with `data: [DONE]`.
      */
-    fun streamAnalysis(sessionId: Int, request: StreamAnalysisRequest): Flow<String> = channelFlow {
+    fun streamAnalysis(sessionId: Int, request: StreamAnalysisRequest): Flow<String> {
+        // In mock mode the session only exists locally — route to the sessionless
+        // snapshot endpoint so we still hit the real AI agent with live mock data.
+        val url = if (MockObdConfig.enabled) {
+            "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/analyze/snapshot"
+        } else {
+            "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/analyze"
+        }
+        return channelFlow {
         val sessionRow = sessionDao.getById(sessionId)
-        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/analyze/stream"
         val bodyJson = json.encodeToString(StreamAnalysisRequest.serializer(), request)
         val requestBodyChars = bodyJson.length
+        Timber.tag("API").d("POST /analyze SSE sessionId=$sessionId bodyLen=$requestBodyChars")
         val httpReq = Request.Builder()
             .url(url)
             .post(bodyJson.toRequestBody("application/json".toMediaType()))
@@ -179,27 +235,25 @@ class DiagnosticRepository @Inject constructor(
         var outputChars = 0
         var lastUsage: LlmTokenUsage? = null
         try {
-            withContext(Dispatchers.IO) {
-                okHttpClient.newCall(httpReq).execute().use { response ->
-                    httpStatus = response.code
-                    if (!response.isSuccessful) {
-                        throw IOException("Stream failed: HTTP ${response.code}")
+            OkHttpSse.readEventStream(
+                sseHttpClient,
+                httpReq,
+                onStatus = { code ->
+                    httpStatus = code
+                    Timber.tag("API").d("POST /analyze SSE response status=$code")
+                },
+            ) { data ->
+                if (data == "[DONE]") {
+                    false
+                } else {
+                    val payload = parseStreamSsePayload(data)
+                    payload.token?.let { t ->
+                        outputChars += t.length
+                        send(t)
                     }
-                    val source = response.body?.source()
-                        ?: throw IOException("Empty response body")
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data.isEmpty()) continue
-                        if (data == "[DONE]") break
-                        val payload = parseStreamSsePayload(data)
-                        payload.token?.let { t ->
-                            outputChars += t.length
-                            send(t)
-                        }
-                        if (payload.usage != null) lastUsage = payload.usage
-                    }
+                    payload.structured?.let { s -> send("$STRUCTURED_MARKER$s") }
+                    if (payload.usage != null) lastUsage = payload.usage
+                    true
                 }
             }
             val durationMs = System.currentTimeMillis() - startMs
@@ -214,6 +268,7 @@ class DiagnosticRepository @Inject constructor(
             )
             throw e
         }
+        }
     }
 
     private fun parseStreamSsePayload(data: String): StreamSsePayload {
@@ -225,86 +280,37 @@ class DiagnosticRepository @Inject constructor(
                 usageEl == null || usageEl is JsonNull -> null
                 else -> json.decodeFromJsonElement(LlmTokenUsage.serializer(), usageEl)
             }
-            StreamSsePayload(token, usage)
+            val structuredEl = obj["structured"]
+            val structured = when {
+                structuredEl == null || structuredEl is JsonNull -> null
+                else -> structuredEl.toString()
+            }
+            StreamSsePayload(token, usage, structured)
         } catch (_: Exception) {
             val legacy = runCatching { json.decodeFromString(StreamToken.serializer(), data).token }.getOrNull()
-            StreamSsePayload(legacy, null)
+            StreamSsePayload(legacy, null, null)
         }
     }
 
-    private data class StreamSsePayload(val token: String?, val usage: LlmTokenUsage?)
+    private data class StreamSsePayload(val token: String?, val usage: LlmTokenUsage?, val structured: String? = null)
 
-    /**
-     * SSE stream from [POST /diagnostics/sessions/{id}/investigate].
-     * Emits raw JSON event strings; caller parses the type field.
-     */
-    fun startInvestigation(sessionId: Int): Flow<String> = channelFlow {
-        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/investigate"
-        val httpReq = Request.Builder()
-            .url(url)
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .header("Accept", "text/event-stream")
-            .build()
-        try {
-            withContext(Dispatchers.IO) {
-                okHttpClient.newCall(httpReq).execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("Investigation failed: HTTP ${response.code}")
-                    val source = response.body?.source() ?: throw IOException("Empty response body")
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data.isEmpty()) continue
-                        send(data)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Timber.tag("Diag").e(e, "startInvestigation stream error sessionId=$sessionId")
-            throw e
-        }
+    companion object {
+        /** Sentinel prefix used to relay structured JSON through the token flow. */
+        internal const val STRUCTURED_MARKER = "\u0000STRUCTURED:"
     }
 
-    /**
-     * SSE stream from [POST /diagnostics/sessions/{id}/investigate/reply].
-     * Resumes a paused investigation after the technician answers a question.
-     */
-    fun replyToInvestigation(sessionId: Int, investigationId: Int, answer: String): Flow<String> = channelFlow {
-        val url = "${BuildConfig.API_BASE_URL.trimEnd('/')}/diagnostics/sessions/$sessionId/investigate/reply"
-        val bodyJson = json.encodeToString(
-            kotlinx.serialization.json.JsonObject.serializer(),
-            kotlinx.serialization.json.buildJsonObject {
-                put("investigationId", kotlinx.serialization.json.JsonPrimitive(investigationId))
-                put("answer", kotlinx.serialization.json.JsonPrimitive(answer))
-            }
-        )
-        val httpReq = Request.Builder()
-            .url(url)
-            .post(bodyJson.toRequestBody("application/json".toMediaType()))
-            .header("Accept", "text/event-stream")
-            .build()
-        try {
-            withContext(Dispatchers.IO) {
-                okHttpClient.newCall(httpReq).execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("Investigation reply failed: HTTP ${response.code}")
-                    val source = response.body?.source() ?: throw IOException("Empty response body")
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data.isEmpty()) continue
-                        send(data)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Timber.tag("Diag").e(e, "replyToInvestigation stream error sessionId=$sessionId investigationId=$investigationId")
-            throw e
-        }
-    }
+    // Leroy (unified agent) lives in [LeroyStreamRepository].
 
     suspend fun analyzeSession(id: Int): FtdResult<String> {
         Timber.tag("Diag").i("analyzeSession id=$id")
+        if (MockObdConfig.enabled) {
+            sessionDao.getById(id) ?: return FtdResult.Error("Session not found")
+            val readingCount = readingDao.getForSession(id).size
+            if (readingCount == 0) {
+                return FtdResult.Error("No readings recorded — tap Record first, then try AI Analyze.")
+            }
+            return FtdResult.Success("")
+        }
         val startMs = System.currentTimeMillis()
         val sessionRow = sessionDao.getById(id)
         return try {
@@ -333,11 +339,22 @@ class DiagnosticRepository @Inject constructor(
     }
 
     suspend fun completeSession(id: Int): FtdResult<DiagnosticSession> {
+        if (MockObdConfig.enabled) {
+            val cached = sessionDao.getById(id) ?: return FtdResult.Error("Mock: session $id not found")
+            val completed = cached.copy(status = "complete")
+            sessionDao.upsert(completed)
+            val readings = readingDao.getForSession(id).map { it.toDomain() }
+            return FtdResult.Success(completed.toDomain().copy(readings = readings))
+        }
         return try {
             val response = api.completeSession(id)
             if (response.isSuccessful) {
                 val session = response.body()!!
                 sessionDao.upsert(session.toEntity())
+                if (session.readings.isNotEmpty()) {
+                    readingDao.deleteForSession(id)
+                    readingDao.upsertAll(session.readings.map { it.toEntity() })
+                }
                 FtdResult.Success(session)
             } else {
                 val code = response.code()
@@ -348,27 +365,84 @@ class DiagnosticRepository @Inject constructor(
         }
     }
 
+    suspend fun markAutoClosed(id: Int) {
+        val cached = sessionDao.getById(id) ?: return
+        sessionDao.upsert(cached.copy(autoClosedAt = System.currentTimeMillis()))
+    }
+
     suspend fun submitOutcome(id: Int, request: SessionOutcomeRequest): FtdResult<DiagnosticSession> {
-        Timber.tag("Diag").i("submitOutcome id=$id actions=${request.repairActions.size} resolved=${request.resolved}")
+        Timber.tag("API").d("PATCH /outcome id=$id actions=${request.repairActions.size} resolved=${request.resolved}")
+        if (MockObdConfig.enabled) {
+            val cached = sessionDao.getById(id) ?: return FtdResult.Error("Mock: session $id not found")
+            sessionDao.upsert(cached.copy(status = "complete"))
+            val readings = readingDao.getForSession(id).map { it.toDomain() }
+            Timber.tag("API").d("PATCH /outcome MOCK id=$id")
+            return FtdResult.Success(cached.toDomain().copy(readings = readings))
+        }
         return try {
             val response = api.submitSessionOutcome(id, request)
             if (response.isSuccessful) {
                 val session = response.body()!!
                 sessionDao.upsert(session.toEntity())
-                Timber.tag("Diag").i("outcome submitted id=$id")
+                Timber.tag("API").d("PATCH /outcome OK id=$id")
                 FtdResult.Success(session)
             } else {
                 val code = response.code()
-                Timber.tag("Diag").w("submitOutcome failed id=$id status=$code")
+                val errBody = response.errorBody()?.string()?.take(200)
+                Timber.tag("API").w("PATCH /outcome FAIL id=$id status=$code body=$errBody")
                 FtdResult.Error("Failed to save outcome: $code", code = code)
             }
         } catch (e: Exception) {
-            Timber.tag("Diag").e(e, "submitOutcome network error id=$id")
+            Timber.tag("API").e(e, "PATCH /outcome EXCEPTION id=$id")
             FtdResult.Error(e.message ?: "Network error")
         }
     }
 
     // ── Mappers ───────────────────────────────────────────────────────────────
+
+    private fun newMockReadingId(sessionId: Int): Int {
+        val mixed = (System.nanoTime() xor (sessionId.toLong() shl 20)).toInt() and 0x7FFFFFFF
+        return mixed.takeIf { it != 0 } ?: 1
+    }
+
+    private fun AddReadingRequest.resolveFuelTrim(): Double? {
+        if (fuelTrim != null) return fuelTrim
+        val parts = listOfNotNull(ltftBank1, stftBank2, ltftBank2)
+        if (parts.isEmpty()) return null
+        return parts.average()
+    }
+
+    private fun AddReadingRequest.toReadingEntity(id: Int, sessionId: Int) = ReadingEntity(
+        id = id,
+        sessionId = sessionId,
+        rpm = rpm,
+        speed = speed,
+        coolantTemp = coolantTemp,
+        intakeTemp = intakeTemp,
+        throttlePos = throttlePos,
+        mafRate = mafRate,
+        o2Voltage = o2Voltage,
+        fuelTrim = resolveFuelTrim(),
+        engineLoad = engineLoad,
+        fuelPressure = fuelPressure,
+        voltage = voltage,
+        dtcCodesJson = json.encodeToString(ListSerializer(String.serializer()), dtcCodes),
+        timestamp = java.time.Instant.now().toString(),
+    )
+
+    suspend fun fetchReportJson(sessionId: Int): FtdResult<String> {
+        return try {
+            val response = api.getReport(sessionId)
+            if (response.isSuccessful) {
+                val body = response.body()?.string() ?: "{}"
+                FtdResult.Success(body)
+            } else {
+                FtdResult.Error("Report fetch failed: ${response.code()}", code = response.code())
+            }
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
 
     private fun DiagnosticSession.toEntity() = SessionEntity(
         id = id, title = title, vehicleMake = vehicleMake, vehicleModel = vehicleModel,
@@ -377,7 +451,53 @@ class DiagnosticRepository @Inject constructor(
         repairActionsJson = if (repairActions.isNotEmpty()) json.encodeToString(ListSerializer(String.serializer()), repairActions) else null,
         repairResolved = repairResolved, repairNotes = repairNotes,
         createdAt = createdAt, completedAt = completedAt,
+        autoClosedAt = autoClosedAt,
+        leroyRunId = leroyRunId,
     )
+
+    // ── Authorizations (Leroy Authorize) ──────────────────────────────────
+
+    suspend fun createAuthorization(
+        sessionId: Int,
+        request: com.fullthrottlediag.app.core.model.CreateAuthorizationRequest,
+    ): FtdResult<com.fullthrottlediag.app.core.model.CreateAuthorizationResponse> {
+        return try {
+            val response = api.createAuthorization(sessionId, request)
+            if (response.isSuccessful) {
+                FtdResult.Success(response.body()!!)
+            } else {
+                FtdResult.Error("Create authorization failed: ${response.code()}", code = response.code())
+            }
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    suspend fun sendAuthorization(authId: Int): FtdResult<com.fullthrottlediag.app.core.model.SendAuthorizationResponse> {
+        return try {
+            val response = api.sendAuthorization(authId)
+            if (response.isSuccessful) {
+                FtdResult.Success(response.body()!!)
+            } else {
+                FtdResult.Error("Send authorization failed: ${response.code()}", code = response.code())
+            }
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    suspend fun getAuthorizations(sessionId: Int): FtdResult<List<com.fullthrottlediag.app.core.model.AuthorizationSummary>> {
+        return try {
+            val response = api.getAuthorizations(sessionId)
+            if (response.isSuccessful) {
+                FtdResult.Success(response.body() ?: emptyList())
+            } else {
+                FtdResult.Error("Get authorizations failed: ${response.code()}", code = response.code())
+            }
+        } catch (e: Exception) {
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
 
     private fun SessionEntity.toDomain() = DiagnosticSession(
         id = id, title = title, vehicleMake = vehicleMake, vehicleModel = vehicleModel,
@@ -386,6 +506,8 @@ class DiagnosticRepository @Inject constructor(
         repairActions = repairActionsJson?.let { runCatching { json.decodeFromString(ListSerializer(String.serializer()), it) }.getOrDefault(emptyList()) } ?: emptyList(),
         repairResolved = repairResolved, repairNotes = repairNotes,
         createdAt = createdAt, completedAt = completedAt,
+        autoClosedAt = autoClosedAt,
+        leroyRunId = leroyRunId,
     )
 
     private fun OdbReading.toEntity() = ReadingEntity(

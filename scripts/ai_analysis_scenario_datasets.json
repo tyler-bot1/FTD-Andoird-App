@@ -1,0 +1,194 @@
+{
+  "apiBase": "https://full-throttle-diag-app1-dev.up.railway.app/api",
+  "scenarios": [
+    {
+      "id": "S1",
+      "label": "2016 Toyota Prius — lean / vacuum leak pattern",
+      "expectedThemes": ["vacuum", "lean", "trim", "P0171", "air", "intake"],
+      "session": {
+        "title": "E2E S1 Prius lean",
+        "vehicleMake": "Toyota",
+        "vehicleModel": "Prius",
+        "vehicleYear": 2016,
+        "vehicleVin": "JTDKN3DU0A0123456",
+        "customerConcern": "Check engine light; idle sometimes hunts; fuel economy dropped"
+      },
+      "readings": [
+        {"rpm": 820, "speed": 0, "coolantTemp": 88, "throttlePos": 0, "mafRate": 2.1, "engineLoad": 18, "fuelTrim": 14, "ltftBank1": 16, "stftBank2": 12, "o2Voltage": 0.45, "voltage": 13.9, "dtcCodes": ["P0171"]},
+        {"rpm": 780, "speed": 0, "coolantTemp": 89, "throttlePos": 0, "mafRate": 2.0, "engineLoad": 17, "fuelTrim": 15, "ltftBank1": 17, "stftBank2": 14, "o2Voltage": 0.42, "voltage": 13.8, "dtcCodes": ["P0171"]},
+        {"rpm": 1650, "speed": 35, "coolantTemp": 90, "throttlePos": 22, "mafRate": 8.2, "engineLoad": 42, "fuelTrim": 12, "ltftBank1": 14, "stftBank2": 11, "o2Voltage": 0.55, "voltage": 14.0, "dtcCodes": ["P0171"]},
+        {"rpm": 2100, "speed": 55, "coolantTemp": 91, "throttlePos": 35, "mafRate": 12.5, "engineLoad": 55, "fuelTrim": 10, "ltftBank1": 12, "stftBank2": 9, "o2Voltage": 0.62, "voltage": 14.1, "dtcCodes": ["P0171"]},
+        {"rpm": 750, "speed": 0, "coolantTemp": 92, "throttlePos": 0, "mafRate": 2.0, "engineLoad": 16, "fuelTrim": 16, "ltftBank1": 18, "stftBank2": 15, "o2Voltage": 0.40, "voltage": 13.9, "dtcCodes": ["P0171"]}
+      ],
+      "streamRequest": {
+        "currentRpm": 750,
+        "currentSpeed": 0,
+        "currentCoolantTemp": 92,
+        "currentVoltage": 13.9,
+        "currentDtcCodes": ["P0171"],
+        "sensorTrends": {"rpm": "stable", "fuelTrim": "rising", "coolantTemp": "rising"},
+        "triggeredAlerts": ["Long-term fuel trim elevated at idle — unmetered air suspected", "STFT oscillation wider than typical for closed-loop"],
+        "vehicleContext": {"make": "Toyota", "model": "Prius", "year": 2016, "vin": "JTDKN3DU0A0123456"},
+        "pastRepairs": [],
+        "diagnosticFacts": ["LTFT near +16–18% at warm idle", "MAF grams/sec low vs load at cruise for this engine family"],
+        "engineeredFeatures": {"totalTrimBank1": 17.5, "trimDeltaIdleVsCruise": 4.2, "mafPerLiter": 0.082},
+        "operatingStates": ["warm_idle", "cruise"],
+        "dataQualityScore": 0.88,
+        "staleSensors": [],
+        "ltftBank1": 18,
+        "stftBank2": 15,
+        "structured": true
+      }
+    },
+    {
+      "id": "S2",
+      "label": "2013 BMW 328i — misfire pattern",
+      "expectedThemes": ["misfire", "coil", "spark", "P0303", "cylinder", "ignition"],
+      "session": {
+        "title": "E2E S2 BMW misfire",
+        "vehicleMake": "BMW",
+        "vehicleModel": "328i",
+        "vehicleYear": 2013,
+        "vehicleVin": "WBA3B5C50FD123456",
+        "customerConcern": "Rough idle and vibration; CEL flashing under load"
+      },
+      "readings": [
+        {"rpm": 680, "speed": 0, "coolantTemp": 94, "throttlePos": 0, "mafRate": 2.8, "engineLoad": 22, "fuelTrim": -2, "ltftBank1": -1, "stftBank2": -3, "o2Voltage": 0.72, "voltage": 14.0, "dtcCodes": ["P0300", "P0303"]},
+        {"rpm": 720, "speed": 0, "coolantTemp": 94, "throttlePos": 0, "mafRate": 2.9, "engineLoad": 24, "fuelTrim": 1, "ltftBank1": 0, "stftBank2": 2, "o2Voltage": 0.15, "voltage": 13.9, "dtcCodes": ["P0300", "P0303"]},
+        {"rpm": 650, "speed": 0, "coolantTemp": 95, "throttlePos": 0, "mafRate": 2.7, "engineLoad": 23, "fuelTrim": -1, "ltftBank1": -2, "stftBank2": 0, "o2Voltage": 0.88, "voltage": 13.8, "dtcCodes": ["P0300", "P0303"]},
+        {"rpm": 2400, "speed": 45, "coolantTemp": 96, "throttlePos": 28, "mafRate": 10.5, "engineLoad": 48, "fuelTrim": 0, "ltftBank1": 0, "stftBank2": 1, "o2Voltage": 0.58, "voltage": 14.1, "dtcCodes": ["P0300", "P0303"]},
+        {"rpm": 700, "speed": 0, "coolantTemp": 96, "throttlePos": 0, "mafRate": 2.8, "engineLoad": 23, "fuelTrim": 0, "ltftBank1": -1, "stftBank2": -1, "o2Voltage": 0.35, "voltage": 13.9, "dtcCodes": ["P0300", "P0303"]}
+      ],
+      "streamRequest": {
+        "currentRpm": 700,
+        "currentSpeed": 0,
+        "currentCoolantTemp": 96,
+        "currentVoltage": 13.9,
+        "currentDtcCodes": ["P0300", "P0303"],
+        "sensorTrends": {"rpm": "stable", "o2Voltage": "unstable"},
+        "triggeredAlerts": ["RPM fluctuation at idle beyond normal i6 smoothness", "Post-catalyst O2 switching pattern inconsistent with steady combustion"],
+        "vehicleContext": {"make": "BMW", "model": "328i", "year": 2013, "vin": "WBA3B5C50FD123456"},
+        "pastRepairs": [],
+        "diagnosticFacts": ["Misfire counts concentrated on cylinder 3 per DTC", "No wide lean spike typical of vacuum leak"],
+        "engineeredFeatures": {"rpmStabilityIndex": 0.62},
+        "operatingStates": ["warm_idle", "acceleration"],
+        "dataQualityScore": 0.85,
+        "staleSensors": [],
+        "structured": true
+      }
+    },
+    {
+      "id": "S3",
+      "label": "2019 RAM 1500 — rich / fuel trim negative",
+      "expectedThemes": ["rich", "fuel", "P0172", "injector", "pressure", "trim"],
+      "session": {
+        "title": "E2E S3 RAM rich",
+        "vehicleMake": "Ram",
+        "vehicleModel": "1500",
+        "vehicleYear": 2019,
+        "vehicleVin": "1C6RR7LT0KS123456",
+        "customerConcern": "Black smoke on hard accel; smell of fuel; CEL solid"
+      },
+      "readings": [
+        {"rpm": 600, "speed": 0, "coolantTemp": 90, "throttlePos": 0, "mafRate": 4.2, "engineLoad": 20, "fuelTrim": -12, "ltftBank1": -10, "stftBank2": -14, "o2Voltage": 0.85, "voltage": 13.7, "dtcCodes": ["P0172"]},
+        {"rpm": 580, "speed": 0, "coolantTemp": 91, "throttlePos": 0, "mafRate": 4.1, "engineLoad": 19, "fuelTrim": -13, "ltftBank1": -11, "stftBank2": -15, "o2Voltage": 0.82, "voltage": 13.7, "dtcCodes": ["P0172"]},
+        {"rpm": 2200, "speed": 50, "coolantTemp": 92, "throttlePos": 32, "mafRate": 18.0, "engineLoad": 62, "fuelTrim": -11, "ltftBank1": -9, "stftBank2": -13, "o2Voltage": 0.78, "voltage": 14.0, "dtcCodes": ["P0172"]},
+        {"rpm": 1800, "speed": 65, "coolantTemp": 93, "throttlePos": 38, "mafRate": 20.5, "engineLoad": 68, "fuelTrim": -10, "ltftBank1": -8, "stftBank2": -12, "o2Voltage": 0.80, "voltage": 14.0, "dtcCodes": ["P0172"]},
+        {"rpm": 620, "speed": 0, "coolantTemp": 93, "throttlePos": 0, "mafRate": 4.0, "engineLoad": 18, "fuelTrim": -12, "ltftBank1": -10, "stftBank2": -14, "o2Voltage": 0.84, "voltage": 13.8, "dtcCodes": ["P0172"]}
+      ],
+      "streamRequest": {
+        "currentRpm": 620,
+        "currentSpeed": 0,
+        "currentCoolantTemp": 93,
+        "currentVoltage": 13.8,
+        "currentDtcCodes": ["P0172"],
+        "sensorTrends": {"fuelTrim": "falling", "o2Voltage": "stable"},
+        "triggeredAlerts": ["Both banks reporting rich condition", "Upstream O2 pinned high in several frames"],
+        "vehicleContext": {"make": "Ram", "model": "1500", "year": 2019, "vin": "1C6RR7LT0KS123456"},
+        "pastRepairs": [],
+        "diagnosticFacts": ["LTFT negative double digits at idle and cruise", "Customer reports black smoke — consistent with over-fueling"],
+        "engineeredFeatures": {"totalTrimBank1": -10.5, "loadAtWarmIdle": 19},
+        "operatingStates": ["warm_idle", "cruise"],
+        "dataQualityScore": 0.9,
+        "staleSensors": [],
+        "ltftBank1": -10,
+        "stftBank2": -14,
+        "structured": true
+      }
+    },
+    {
+      "id": "S4",
+      "label": "2020 Subaru Forester — overheating / cooling",
+      "expectedThemes": ["coolant", "temp", "thermostat", "overheat", "fan", "P0128"],
+      "session": {
+        "title": "E2E S4 Subaru heat",
+        "vehicleMake": "Subaru",
+        "vehicleModel": "Forester",
+        "vehicleYear": 2020,
+        "vehicleVin": "JF2SKAJC0LH123456",
+        "customerConcern": "Temperature gauge high in traffic; sweet smell; heater intermittent"
+      },
+      "readings": [
+        {"rpm": 900, "speed": 0, "coolantTemp": 102, "throttlePos": 0, "mafRate": 2.4, "engineLoad": 20, "fuelTrim": 3, "ltftBank1": 2, "stftBank2": 4, "o2Voltage": 0.5, "voltage": 13.6, "dtcCodes": ["P0128"]},
+        {"rpm": 1100, "speed": 15, "coolantTemp": 104, "throttlePos": 12, "mafRate": 3.5, "engineLoad": 28, "fuelTrim": 2, "ltftBank1": 1, "stftBank2": 3, "o2Voltage": 0.52, "voltage": 13.5, "dtcCodes": ["P0128"]},
+        {"rpm": 1800, "speed": 40, "coolantTemp": 105, "throttlePos": 25, "mafRate": 9.0, "engineLoad": 45, "fuelTrim": 1, "ltftBank1": 0, "stftBank2": 2, "o2Voltage": 0.55, "voltage": 13.8, "dtcCodes": ["P0128"]},
+        {"rpm": 850, "speed": 0, "coolantTemp": 106, "throttlePos": 0, "mafRate": 2.5, "engineLoad": 21, "fuelTrim": 2, "ltftBank1": 1, "stftBank2": 3, "o2Voltage": 0.48, "voltage": 13.4, "dtcCodes": ["P0128"]},
+        {"rpm": 800, "speed": 0, "coolantTemp": 107, "throttlePos": 0, "mafRate": 2.4, "engineLoad": 20, "fuelTrim": 3, "ltftBank1": 2, "stftBank2": 4, "o2Voltage": 0.49, "voltage": 13.4, "dtcCodes": ["P0128"]}
+      ],
+      "streamRequest": {
+        "currentRpm": 800,
+        "currentSpeed": 0,
+        "currentCoolantTemp": 107,
+        "currentVoltage": 13.4,
+        "currentDtcCodes": ["P0128"],
+        "sensorTrends": {"coolantTemp": "rising"},
+        "triggeredAlerts": ["Coolant temperature sustained above typical thermostat regulation band", "Heater output reported intermittent by driver"],
+        "vehicleContext": {"make": "Subaru", "model": "Forester", "year": 2020, "vin": "JF2SKAJC0LH123456"},
+        "pastRepairs": [],
+        "diagnosticFacts": ["ECT climbs past 105°C in stop-and-go despite moderate ambient", "No conflicting rich/lean primary DTCs in this capture"],
+        "engineeredFeatures": {"coolantWarmupSlope": 0.18},
+        "operatingStates": ["warm_idle", "traffic"],
+        "dataQualityScore": 0.87,
+        "staleSensors": [],
+        "structured": true
+      }
+    },
+    {
+      "id": "S5",
+      "label": "2011 VW Jetta TDI — underboost / low power",
+      "expectedThemes": ["boost", "turbo", "P0299", "intercooler", "vacuum", "intake"],
+      "session": {
+        "title": "E2E S5 VW TDI boost",
+        "vehicleMake": "Volkswagen",
+        "vehicleModel": "Jetta TDI",
+        "vehicleYear": 2011,
+        "vehicleVin": "3VWLL7AJ5BM123456",
+        "customerConcern": "No power uphill; whistle noise; limp mode sometimes"
+      },
+      "readings": [
+        {"rpm": 2200, "speed": 55, "coolantTemp": 88, "throttlePos": 65, "mafRate": 28.0, "engineLoad": 78, "fuelTrim": 2, "ltftBank1": 1, "stftBank2": 2, "o2Voltage": 0.5, "voltage": 13.9, "fuelPressure": 95, "dtcCodes": ["P0299"]},
+        {"rpm": 2800, "speed": 60, "coolantTemp": 89, "throttlePos": 72, "mafRate": 32.0, "engineLoad": 82, "fuelTrim": 3, "ltftBank1": 2, "stftBank2": 3, "o2Voltage": 0.52, "voltage": 13.9, "fuelPressure": 92, "dtcCodes": ["P0299"]},
+        {"rpm": 3200, "speed": 65, "coolantTemp": 90, "throttlePos": 78, "mafRate": 35.0, "engineLoad": 85, "fuelTrim": 4, "ltftBank1": 2, "stftBank2": 4, "o2Voltage": 0.51, "voltage": 14.0, "fuelPressure": 90, "dtcCodes": ["P0299"]},
+        {"rpm": 1800, "speed": 40, "coolantTemp": 90, "throttlePos": 40, "mafRate": 18.0, "engineLoad": 55, "fuelTrim": 2, "ltftBank1": 1, "stftBank2": 2, "o2Voltage": 0.5, "voltage": 13.9, "fuelPressure": 98, "dtcCodes": ["P0299"]},
+        {"rpm": 2400, "speed": 50, "coolantTemp": 91, "throttlePos": 60, "mafRate": 26.0, "engineLoad": 75, "fuelTrim": 3, "ltftBank1": 2, "stftBank2": 3, "o2Voltage": 0.51, "voltage": 13.9, "fuelPressure": 94, "dtcCodes": ["P0299"]}
+      ],
+      "streamRequest": {
+        "currentRpm": 2400,
+        "currentSpeed": 50,
+        "currentCoolantTemp": 91,
+        "currentVoltage": 13.9,
+        "currentDtcCodes": ["P0299"],
+        "sensorTrends": {"engineLoad": "rising"},
+        "triggeredAlerts": ["Manifold pressure below expected for commanded load (MAP used as proxy)", "Whistle noise on boost — charge air leak suspected"],
+        "vehicleContext": {"make": "Volkswagen", "model": "Jetta TDI", "year": 2011, "vin": "3VWLL7AJ5BM123456"},
+        "pastRepairs": [],
+        "diagnosticFacts": ["P0299 underboost logged; driver reports limp under heavy load", "Fuel trim not showing primary lean correction typical of massive MAF under-report"],
+        "engineeredFeatures": {"loadAtWarmIdle": 22},
+        "operatingStates": ["cruise", "hard_accel"],
+        "dataQualityScore": 0.86,
+        "staleSensors": [],
+        "structured": true
+      }
+    }
+  ]
+}

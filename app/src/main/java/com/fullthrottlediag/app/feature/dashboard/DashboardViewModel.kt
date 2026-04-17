@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
+
+private const val STALE_SESSION_THRESHOLD_MS = 12 * 60 * 60 * 1000L // 12 hours
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
@@ -38,13 +41,41 @@ class DashboardViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
+            reconcileStaleActiveSessions()
             when (val r = diagRepo.syncSessions()) {
                 is FtdResult.Error -> {
                     if (!r.isAuthError()) _syncError.value = r.message
-                    // auth errors: isLoggedIn StateFlow navigates to Login silently
                 }
                 else -> _syncError.value = null
             }
+        }
+    }
+
+    private suspend fun reconcileStaleActiveSessions() {
+        val now = System.currentTimeMillis()
+        val activeSessions = diagRepo.observeSessionsSnapshot()
+            .filter { it.status != "complete" }
+
+        var completed = 0
+        for (session in activeSessions) {
+            val createdMs = session.createdAt?.let { parseIso8601ToMs(it) } ?: 0L
+            if (createdMs > 0 && now - createdMs > STALE_SESSION_THRESHOLD_MS) {
+                diagRepo.completeSession(session.id)
+                completed++
+            }
+        }
+        if (completed > 0) {
+            Timber.tag("Dashboard").i("Reconciled $completed stale sessions as complete")
+        }
+    }
+
+    private fun parseIso8601ToMs(iso: String): Long {
+        return try {
+            java.time.Instant.parse(iso).toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+            } catch (_: Exception) { 0L }
         }
     }
 }
