@@ -52,65 +52,21 @@ class InvoiceViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Build a minimal CreateInvoiceRequest. As with the Estimate editor, we
+     * deliberately do NOT construct labor/part lines client-side — the
+     * server's Python Leroy quote is the source of truth and will prefill
+     * real parts at real prices (with vendor search URLs) when the request
+     * body has empty arrays.  The old fallback that put causes into
+     * part_lines at $0 each is what produced rows like "Thermostat stuck
+     * closed — $0.00" in the Invoice UI.
+     */
     private fun buildLeroyPrefill(detail: RepairOrderDetail?): CreateInvoiceRequest {
         if (detail == null) return CreateInvoiceRequest()
 
         val ai = detail.aiConclusion
         val sessionId = detail.repairOrder.sessionId ?: detail.sessions.firstOrNull()?.id
         val analysis = sessionId?.let { leroyStateCache.restore(it)?.analysis }
-        val leroyFindings = detail.findings.filter { it.source == FindingSource.AI_LEROY }
-
-        val defaultRateCents = 15_000
-        val laborLines: List<LaborLine> = analysis?.recommendedNextChecks
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(6)
-            ?.map { check ->
-                val hours = when (check.priority.lowercase()) {
-                    "high" -> 1.5
-                    "low" -> 0.5
-                    else -> 1.0
-                }
-                LaborLine(
-                    description = check.action.ifBlank { "Service work" },
-                    hours = hours,
-                    rateCents = defaultRateCents,
-                    procedureCode = null,
-                    status = "provisional",
-                )
-            }
-            ?: leroyFindings.take(6).map { finding ->
-                LaborLine(
-                    description = "Service: ${finding.title}",
-                    hours = if (finding.severity == FindingSeverity.SAFETY || finding.severity == FindingSeverity.URGENT) 1.5 else 1.0,
-                    rateCents = defaultRateCents,
-                    procedureCode = null,
-                    status = "provisional",
-                )
-            }
-
-        val partLines: List<PartLine> = analysis?.likelyCauses
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(6)
-            ?.map { cause ->
-                PartLine(
-                    description = cause.label.ifBlank { "Replacement part" },
-                    partNumber = null,
-                    quantity = 1,
-                    unitPriceCents = 0,
-                    partType = null,
-                    status = "provisional",
-                )
-            }
-            ?: leroyFindings.take(6).map { finding ->
-                PartLine(
-                    description = finding.title,
-                    partNumber = null,
-                    quantity = 1,
-                    unitPriceCents = 0,
-                    partType = null,
-                    status = "provisional",
-                )
-            }
 
         val notes = buildString {
             if (ai != null && ai.summary.isNotBlank()) {
@@ -126,8 +82,8 @@ class InvoiceViewModel @Inject constructor(
         }.trim().ifBlank { null }
 
         return CreateInvoiceRequest(
-            laborLines = laborLines.ifEmpty { null },
-            partLines = partLines.ifEmpty { null },
+            laborLines = null,
+            partLines = null,
             notes = notes,
         )
     }

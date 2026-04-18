@@ -77,75 +77,28 @@ class EstimateEditorViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Build a minimal CreateEstimateRequest. We deliberately do NOT construct
+     * labor or part lines client-side anymore: the server's Python Leroy
+     * `generate_repair_quote` produces a real, priced `RepairQuote` (with
+     * vendor search URLs per part) and ftd-shop-service's POST estimates
+     * route auto-prefills from it whenever the request body has empty
+     * laborLines / partLines arrays.
+     *
+     * The previous client-side fallback used `analysis.likelyCauses` as part
+     * lines at $0 each — that was the bug producing rows like
+     * "Recent overheat — $0.00" in the Estimate UI.  Letting the server own
+     * the quote means the tech sees real parts + real prices the first time.
+     *
+     * We still pass through customer info + a notes summary so those fields
+     * are populated even when a quote isn't available.
+     */
     private fun buildLeroyPrefill(detail: RepairOrderDetail?): CreateEstimateRequest {
         if (detail == null) return CreateEstimateRequest()
 
         val ai = detail.aiConclusion
-        // Session id can be read from the RO itself or (fallback) from the
-        // linked sessions list. Either way we look it up in the singleton
-        // LeroyStateCache that the Leroy VM fills during analysis.
         val sessionId = detail.repairOrder.sessionId ?: detail.sessions.firstOrNull()?.id
         val analysis = sessionId?.let { leroyStateCache.restore(it)?.analysis }
-        val vehicle = detail.vehicle
-
-        // Primary source: structured analysis from the live LeroyStateCache.
-        // Fallback: persisted DiagnosticFindings on the RO (source = ai_leroy),
-        // which survive app restarts because they're stored server-side.
-        val leroyFindings = detail.findings.filter { it.source == FindingSource.AI_LEROY }
-
-        val defaultRateCents = 15_000
-        val laborLines: List<LaborLine> = analysis?.recommendedNextChecks
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(6)
-            ?.map { check ->
-                val hours = when (check.priority.lowercase()) {
-                    "high" -> 1.5
-                    "low" -> 0.5
-                    else -> 1.0
-                }
-                LaborLine(
-                    description = check.action.ifBlank { "Inspect / verify" },
-                    hours = hours,
-                    rateCents = defaultRateCents,
-                    procedureCode = null,
-                    status = "provisional",
-                )
-            }
-            ?: leroyFindings.take(6).map { finding ->
-                LaborLine(
-                    description = "Inspect / verify: ${finding.title}",
-                    hours = if (finding.severity == FindingSeverity.SAFETY || finding.severity == FindingSeverity.URGENT) 1.5 else 1.0,
-                    rateCents = defaultRateCents,
-                    procedureCode = null,
-                    status = "provisional",
-                )
-            }
-
-        val partLines: List<PartLine> = analysis?.likelyCauses
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(6)
-            ?.map { cause ->
-                PartLine(
-                    description = cause.label.ifBlank { "Suspected part" },
-                    partNumber = null,
-                    quantity = 1,
-                    unitPriceCents = 0,
-                    partType = null,
-                    status = "provisional",
-                    searchUrl = buildRockAutoSearchUrl(vehicle, cause.label),
-                )
-            }
-            ?: leroyFindings.take(6).map { finding ->
-                PartLine(
-                    description = finding.title,
-                    partNumber = null,
-                    quantity = 1,
-                    unitPriceCents = 0,
-                    partType = null,
-                    status = "provisional",
-                    searchUrl = buildRockAutoSearchUrl(vehicle, finding.title),
-                )
-            }
 
         val notes = buildString {
             if (ai != null && ai.summary.isNotBlank()) {
@@ -171,8 +124,8 @@ class EstimateEditorViewModel @Inject constructor(
 
         val customer = detail.customer
         return CreateEstimateRequest(
-            laborLines = laborLines,
-            partLines = partLines,
+            laborLines = emptyList(),
+            partLines = emptyList(),
             taxRate = 0.0,
             shopSupplyFeeCents = 0,
             discountCents = 0,
@@ -181,22 +134,6 @@ class EstimateEditorViewModel @Inject constructor(
             customerEmail = customer?.email,
             customerName = customer?.displayName,
         )
-    }
-
-    private fun buildRockAutoSearchUrl(vehicle: Vehicle?, query: String): String? {
-        val year = vehicle?.year
-        val make = vehicle?.make?.lowercase()?.replace(" ", "+")
-        val model = vehicle?.model?.lowercase()?.replace(" ", "+")
-        val q = query.trim().lowercase().replace(" ", "+")
-        if (q.isBlank()) return null
-        // Use the generic RockAuto search with year/make/model appended when we
-        // have them so results are scoped to the customer's vehicle.
-        val base = "https://www.rockauto.com/en/partsearch/?partname=$q"
-        return if (year != null && !make.isNullOrBlank() && !model.isNullOrBlank()) {
-            "$base&vehicle=$year+$make+$model"
-        } else {
-            base
-        }
     }
 
     fun addLaborLine(description: String, hours: Double, rateCents: Int, procedureCode: String? = null) {
