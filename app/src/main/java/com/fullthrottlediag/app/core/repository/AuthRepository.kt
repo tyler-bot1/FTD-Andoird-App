@@ -5,6 +5,7 @@ import com.fullthrottlediag.app.core.api.FtdApiService
 import com.fullthrottlediag.app.core.api.GoogleAuthRequest
 import com.fullthrottlediag.app.core.api.LoginRequest
 import com.fullthrottlediag.app.core.model.User
+import com.fullthrottlediag.app.core.telemetry.CrashReporter
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.core.security.TokenStore
 import com.fullthrottlediag.app.core.util.FtdResult
@@ -20,6 +21,7 @@ import javax.inject.Singleton
 class AuthRepository @Inject constructor(
     private val api: FtdApiService,
     private val tokenStore: TokenStore,
+    private val crashReporter: CrashReporter,
 ) {
     private val _currentUser = MutableStateFlow<User?>(null)
     val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
@@ -41,6 +43,8 @@ class AuthRepository @Inject constructor(
                 _isLoggedIn.value = true
                 syncTelemetryUser(body.user)
                 Timber.tag("Auth").i("login success user=$username role=${body.user.role}")
+                // Drain any crash reports captured before this login.
+                crashReporter.drainAsync()
                 FtdResult.Success(body.user)
             } else {
                 val error = parseError(response.errorBody()?.string())
@@ -64,6 +68,7 @@ class AuthRepository @Inject constructor(
                 _isLoggedIn.value = true
                 syncTelemetryUser(body.user)
                 Timber.tag("Auth").i("google login success user=${body.user.username} role=${body.user.role}")
+                crashReporter.drainAsync()
                 FtdResult.Success(body.user)
             } else {
                 Timber.tag("Auth").w("google login failed status=${response.code()}")
@@ -83,6 +88,9 @@ class AuthRepository @Inject constructor(
                 _currentUser.value = user
                 syncTelemetryUser(user)
                 Timber.tag("Auth").i("fetchMe success user=${user.username}")
+                // Drain any queued crash reports — fetchMe runs at startup
+                // when the user is already authenticated from a previous run.
+                crashReporter.drainAsync()
                 FtdResult.Success(user)
             } else {
                 val code = response.code()
@@ -145,10 +153,12 @@ class AuthRepository @Inject constructor(
     private fun syncTelemetryUser(user: User?) {
         if (user == null) {
             FtdTelemetry.currentUser = "anonymous"
+            FtdTelemetry.currentUserId = null
             FtdTelemetry.currentShopId = ""
             FtdTelemetry.currentShopName = ""
         } else {
             FtdTelemetry.currentUser = user.username
+            FtdTelemetry.currentUserId = user.id
             FtdTelemetry.currentShopId = user.shopId?.toString().orEmpty()
             FtdTelemetry.currentShopName = user.shopName.orEmpty()
         }
