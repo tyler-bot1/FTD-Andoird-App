@@ -347,7 +347,7 @@ fun LeroyScreen(
                             onNavigateToInvoice = onNavigateToInvoice,
                             onNavigateToInspection = onNavigateToInspection,
                         )
-                        LeroyTab.SIGNALS -> SignalsTab(state.analysis.observedSignals)
+                        LeroyTab.SIGNALS -> SignalsTab(state.analysis)
                         LeroyTab.ACTIVITY -> ActivityTab(
                             changeLog = state.analysis.changeLog,
                             conversationLog = state.conversationLog,
@@ -383,8 +383,13 @@ private fun TabRow(
         edgePadding = 16.dp,
         divider = {},
     ) {
+        val isComplete = state.analysis.status == "complete"
         tabs.forEach { tab ->
-            val badgeCount = when (tab) {
+            // Suppress badge counts until analysis is complete so partial data
+            // doesn't surface through tab indicators while Leroy is still working.
+            val badgeCount = if (!isComplete && tab != LeroyTab.ACTIVITY) {
+                null
+            } else when (tab) {
                 LeroyTab.TEST_PLAN -> state.analysis.recommendedNextChecks.size.takeIf { it > 0 }
                 LeroyTab.SIGNALS -> state.analysis.observedSignals.size.takeIf { it > 0 }
                 LeroyTab.ACTIVITY -> state.analysis.changeLog.size.takeIf { it > 0 }
@@ -614,7 +619,8 @@ private fun AnalysisTab(
     progressMessages: List<String> = emptyList(),
     thinkingStream: String = "",
 ) {
-    val showThinkingStrip = isStreaming && analysis.status != "complete"
+    val isComplete = analysis.status == "complete"
+    val showThinkingStrip = isStreaming && !isComplete
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -633,9 +639,22 @@ private fun AnalysisTab(
                 }
             }
 
+            // Pre-completion states: show only a placeholder, never partial structured cards
+            if (!isComplete) {
+                if (isStreaming) {
+                    item(key = "analyzing-placeholder") { AnalyzingPlaceholder() }
+                } else {
+                    item(key = "waiting-placeholder") { WaitingForInputPlaceholder() }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+                return@LazyColumn
+            }
+
+            // ── From here down: only renders once analysis.status == "complete" ──
+
             // Urgency/driveability banner — always first when present
-            val showUrgency = analysis.status == "complete" &&
-                analysis.driveability != null && analysis.driveability != "no_restriction"
+            val showUrgency = analysis.driveability != null &&
+                analysis.driveability != "no_restriction"
             if (showUrgency) {
                 item(key = "urgency-banner") {
                     UrgencyBanner(
@@ -656,8 +675,6 @@ private fun AnalysisTab(
                         faultDomain = analysis.faultDomain,
                     )
                 }
-            } else if (isStreaming) {
-                item(key = "assessment-loading") { AnalyzingPlaceholder() }
             }
 
             // Likely Causes
@@ -683,7 +700,7 @@ private fun AnalysisTab(
             }
 
             // Missing Evidence — what would raise confidence
-            if (analysis.missingEvidence.isNotEmpty() && analysis.status == "complete") {
+            if (analysis.missingEvidence.isNotEmpty()) {
                 item(key = "missing-header") {
                     @Suppress("DEPRECATION")
                     SectionHeader(Icons.Filled.Help, "Data Gaps")
@@ -698,22 +715,6 @@ private fun AnalysisTab(
             if (interpretedSignals.isNotEmpty()) {
                 item(key = "supporting-header") { SectionHeader(Icons.Filled.Insights, "Supporting Signals") }
                 items(interpretedSignals, key = { "ss-${it.id}" }) { SupportingSignalRow(it) }
-            }
-
-            // Streaming indicator
-            if (isStreaming && analysis.status != "complete") {
-                item(key = "streaming") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Leroy is working...", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
             }
 
             item { Spacer(Modifier.height(8.dp)) }
@@ -731,6 +732,38 @@ private fun AnalyzingPlaceholder() {
             Spacer(Modifier.width(12.dp))
             Text("Leroy is analyzing your vehicle...", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WaitingForInputPlaceholder() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+    ) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.QuestionAnswer,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Leroy is waiting for your input",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Answer or skip the question below to continue. Results will appear once analysis is complete.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                )
+            }
         }
     }
 }
@@ -1338,29 +1371,31 @@ private fun MissingEvidenceCard(items: List<String>) {
 
 @Composable
 private fun TestPlanTab(analysis: LeroyAnalysisState) {
+    if (analysis.status != "complete") {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Test plan will appear once Leroy completes analysis.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
     val causes = analysis.likelyCauses
     val steps = analysis.recommendedNextChecks
-    val hasContent = causes.isNotEmpty() || steps.isNotEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!hasContent && analysis.status != "complete") {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Leroy is building the test plan...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
 
         if (analysis.faultDomain != null) {
             item(key = "domain") {
@@ -1524,6 +1559,11 @@ private fun CustomerTab(
     onNavigateToInvoice: ((Int) -> Unit)? = null,
     onNavigateToInspection: ((Int) -> Unit)? = null,
 ) {
+    if (analysis.status != "complete") {
+        EmptyTabMessage("Customer summary will appear once Leroy completes analysis.")
+        return
+    }
+
     val hasSummary = !analysis.customerSummary.isNullOrBlank()
     val hasConsequence = !analysis.consequenceIfIgnored.isNullOrBlank()
 
@@ -1984,7 +2024,12 @@ private fun DriveabilityVerdictCard(driveability: String, urgency: String?, safe
 // ═════════════════════════════════════════════════════════════════════════
 
 @Composable
-private fun SignalsTab(signals: List<ObservedSignal>) {
+private fun SignalsTab(analysis: LeroyAnalysisState) {
+    if (analysis.status != "complete") {
+        EmptyTabMessage("Observed signals will appear once Leroy completes analysis.")
+        return
+    }
+    val signals = analysis.observedSignals
     if (signals.isEmpty()) {
         EmptyTabMessage("No signals observed yet.")
         return

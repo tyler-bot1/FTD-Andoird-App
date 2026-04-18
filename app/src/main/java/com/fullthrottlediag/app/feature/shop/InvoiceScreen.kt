@@ -1,7 +1,10 @@
 package com.fullthrottlediag.app.feature.shop
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -250,6 +256,7 @@ private fun LaborLineRow(line: LaborLine) {
 @Composable
 private fun PartLineRow(line: PartLine) {
     val totalCents = line.quantity * line.unitPriceCents
+    val context = LocalContext.current
     Card(
         colors = CardDefaults.cardColors(containerColor = FtdCardBg),
         border = BorderStroke(1.dp, FtdBorder),
@@ -268,6 +275,40 @@ private fun PartLineRow(line: PartLine) {
                 }
                 Spacer(Modifier.weight(1f))
                 Text(formatCents(totalCents), color = FtdGray100, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            line.searchUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(FtdGray700.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.ShoppingCart,
+                        contentDescription = null,
+                        tint = FtdCyan,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Find this part on RockAuto", color = FtdCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(url, color = FtdGray400, fontSize = 10.sp, maxLines = 1)
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open link",
+                        tint = FtdCyan,
+                    )
+                }
             }
         }
     }

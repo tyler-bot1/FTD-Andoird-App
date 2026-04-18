@@ -3,27 +3,33 @@ package com.fullthrottlediag.app.core.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+// NOTE: field names here are camelCase (no @SerialName) because the backend
+// stores labor/part lines in JSONB using TypeScript's camelCase property names
+// (rateCents, unitPriceCents, partNumber, partType). @SerialName snake_case
+// aliases would cause "required field missing" parse failures on responses.
+// The backend's normalizeLaborLines/normalizePartLines accepts both cases for
+// incoming requests, so camelCase works in both directions.
 @Serializable
 data class LaborLine(
     val description: String,
     val hours: Double,
-    @SerialName("rate_cents") val rateCents: Int,
-    @SerialName("procedure_code") val procedureCode: String? = null,
+    val rateCents: Int,
+    val procedureCode: String? = null,
     val status: String = "confirmed", // confirmed | provisional
 )
 
 @Serializable
 data class PartLine(
     val description: String,
-    @SerialName("part_number") val partNumber: String? = null,
+    val partNumber: String? = null,
     val quantity: Int = 1,
-    @SerialName("unit_price_cents") val unitPriceCents: Int,
-    @SerialName("part_type") val partType: String? = null, // oem | aftermarket | remanufactured
+    val unitPriceCents: Int,
+    val partType: String? = null, // oem | aftermarket | remanufactured
     val status: String = "confirmed",
     // Client-side generated link to a parts vendor search (e.g. RockAuto) so the
     // estimate UI can render a tappable link preview card. Sent back through the
     // server as JSON blob (estimates store lines as JSONB) so it round-trips.
-    @SerialName("search_url") val searchUrl: String? = null,
+    val searchUrl: String? = null,
 )
 
 @Serializable
