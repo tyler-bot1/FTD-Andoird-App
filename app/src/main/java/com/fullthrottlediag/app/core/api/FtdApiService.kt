@@ -54,6 +54,55 @@ data class AnalyzeResponse(
 @Serializable
 data class GenericOkResponse(val ok: Boolean, val message: String? = null)
 
+// ── Crash report DTO ──────────────────────────────────────────────────────────
+//
+// Posted to the public /telemetry/crash endpoint. The backend persists it to
+// the `crash_reports` table and surfaces it in the admin Crashes panel. Field
+// names match the camelCase keys the backend accepts (it also accepts
+// snake_case for compatibility, but we standardize on camelCase here).
+
+@Serializable
+data class CrashBreadcrumb(
+    val ts: Long,
+    val severity: String,
+    val tag: String,
+    val screen: String,
+    val body: String,
+)
+
+@Serializable
+data class CrashReportMetadata(
+    val attemptCount: Int = 0,
+    val queuedForMs: Long = 0,
+)
+
+@Serializable
+data class CrashReportRequest(
+    val crashedAt: String,
+    val threadName: String? = null,
+    val exceptionClass: String? = null,
+    val exceptionMessage: String? = null,
+    val stackTrace: String,
+    val breadcrumbs: List<CrashBreadcrumb> = emptyList(),
+    val appVersion: String? = null,
+    val buildNumber: String? = null,
+    val applicationId: String? = null,
+    val deviceLabel: String? = null,
+    val deviceManufacturer: String? = null,
+    val deviceModel: String? = null,
+    val deviceId: String? = null,
+    val osVersion: String? = null,
+    val userId: Int? = null,
+    val shopId: Int? = null,
+    val username: String? = null,
+    val currentScreen: String? = null,
+    val sessionId: Int? = null,
+    val metadata: CrashReportMetadata = CrashReportMetadata(),
+)
+
+@Serializable
+data class CrashReportResponse(val ok: Boolean, val id: Long? = null)
+
 @Serializable
 data class VinDecodeResponse(
     val vin: String,
@@ -153,4 +202,9 @@ interface FtdApiService {
     // Health
     @GET("health")
     suspend fun health(): Response<GenericOkResponse>
+
+    // Crash reports — public endpoint (no auth) so the post-restart drain can
+    // run while the user is still on the login screen.
+    @POST("telemetry/crash")
+    suspend fun reportCrash(@Body body: CrashReportRequest): Response<CrashReportResponse>
 }
