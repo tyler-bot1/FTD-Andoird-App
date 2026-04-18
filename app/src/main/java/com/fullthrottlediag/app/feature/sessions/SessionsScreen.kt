@@ -299,12 +299,21 @@ private fun SessionListItem(
                             maxLines = 1,
                         )
                     }
+                    if (!session.aiSummary.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            session.aiSummary.lineSequence().firstOrNull()?.take(80) ?: "",
+                            style = FtdHudTileLabel.copy(color = FtdSparkline.copy(alpha = 0.8f)),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    // Status badge
+                    // Session status badge
                     val (badgeText, badgeColor) = when {
                         session.autoClosedAt != null -> "AUTO CLOSED" to FtdInfo
                         session.status == "complete" -> "DONE" to FtdAmber
@@ -323,29 +332,31 @@ private fun SessionListItem(
                             ),
                         )
                     }
-                    if (!session.aiSummary.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = FtdSparkline.copy(alpha = 0.14f),
+                    // AI analysis status indicator
+                    val aiStatus = deriveAiStatus(session)
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = aiStatus.color.copy(alpha = 0.14f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
+                            if (aiStatus.hasLeroy) {
                                 Image(
                                     painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                                    contentDescription = "Leroy analysis",
+                                    contentDescription = null,
                                     modifier = Modifier.size(12.dp).clip(CircleShape),
                                 )
-                                Text(
-                                    "Analyzed",
-                                    style = FtdHudTileLabel.copy(
-                                        color = FtdSparkline,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                )
                             }
+                            Text(
+                                aiStatus.label,
+                                style = FtdHudTileLabel.copy(
+                                    color = aiStatus.color,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                            )
                         }
                     }
                 }
@@ -375,5 +386,22 @@ private fun SessionListItem(
                 )
             }
         }
+    }
+}
+
+private data class AiStatusInfo(
+    val label: String,
+    val color: androidx.compose.ui.graphics.Color,
+    val hasLeroy: Boolean,
+)
+
+@Composable
+private fun deriveAiStatus(session: DiagnosticSession): AiStatusInfo {
+    val hasAnalysis = !session.aiSummary.isNullOrBlank()
+    val hasLeroyRun = session.leroyRunId != null
+    return when {
+        hasAnalysis -> AiStatusInfo("Analyzed", FtdSparkline, hasLeroy = true)
+        hasLeroyRun -> AiStatusInfo("In Progress", FtdAmber, hasLeroy = true)
+        else -> AiStatusInfo("No AI", FtdGray400, hasLeroy = false)
     }
 }

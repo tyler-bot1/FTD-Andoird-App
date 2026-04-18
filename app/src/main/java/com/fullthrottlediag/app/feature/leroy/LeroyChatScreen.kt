@@ -16,8 +16,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -81,9 +83,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -106,6 +111,8 @@ fun LeroyChatScreen(
     val voiceState by voiceManager.state.collectAsState()
     val voiceError by voiceManager.error.collectAsState()
     val voiceTranscript by voiceManager.transcript.collectAsState()
+    val speakingWords by voiceManager.speakingWords.collectAsState()
+    val speakingWordIndex by voiceManager.speakingWordIndex.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -252,162 +259,138 @@ fun LeroyChatScreen(
         val active = uiState as? ChatUiState.Active
         val chatMessages = active?.messages ?: emptyList()
         val isStreaming = active?.isStreaming == true
+        val voiceActive = voiceState != VoiceCallState.IDLE && voiceState != VoiceCallState.ERROR
 
-        val voiceMessages = voiceTranscript.map { vt ->
-            ChatMessage(
-                id = vt.id,
-                role = if (vt.role == "system") "leroy" else vt.role,
-                text = vt.text,
-            )
+        val voiceMessages = voiceTranscript
+            .filter { it.role != "system" }
+            .map { vt -> ChatMessage(id = vt.id, role = vt.role, text = vt.text) }
+
+        val allMessages = when {
+            voiceMessages.isNotEmpty() && chatMessages.isEmpty() -> voiceMessages
+            voiceMessages.isNotEmpty() -> chatMessages + voiceMessages
+            else -> chatMessages
         }
 
-        val allMessages = if (voiceMessages.isNotEmpty() && chatMessages.isEmpty()) {
-            voiceMessages
-        } else if (voiceMessages.isNotEmpty()) {
-            chatMessages + voiceMessages
-        } else {
-            chatMessages
-        }
-
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            ChatMessageList(
-                messages = allMessages,
-                isStreaming = isStreaming,
-                thinkingText = thinkingText,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            // Voice overlay — shown when a voice call is active (only on the chat screen)
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Compact voice indicator bar — replaces full-screen overlay
             AnimatedVisibility(
-                visible = voiceState != VoiceCallState.IDLE && voiceState != VoiceCallState.ERROR,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize(),
+                visible = voiceActive,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
             ) {
-                VoiceCallOverlay(
+                VoiceIndicatorBar(
                     voiceState = voiceState,
                     onEndCall = { voiceManager.endCall() },
                 )
             }
+
+            ChatMessageList(
+                messages = allMessages,
+                isStreaming = isStreaming,
+                thinkingText = thinkingText,
+                speakingWords = if (voiceActive) speakingWords else emptyList(),
+                speakingWordIndex = speakingWordIndex,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceCallOverlay(
+private fun VoiceIndicatorBar(
     voiceState: VoiceCallState,
     onEndCall: () -> Unit,
 ) {
     val isSpeaking = voiceState == VoiceCallState.SPEAKING
+    val isThinking = voiceState == VoiceCallState.THINKING
     val FtdCyan = Color(0xFF00BCD4)
+    val FtdAmber = Color(0xFFFFC107)
+    val accentColor = when {
+        isSpeaking -> FtdCyan
+        isThinking -> FtdAmber
+        else -> MaterialTheme.colorScheme.primary
+    }
 
-    val pulse = rememberInfiniteTransition(label = "voice-pulse")
-    val outerScale by pulse.animateFloat(
-        initialValue = 1f, targetValue = if (isSpeaking) 1.35f else 1.12f,
+    val pulse = rememberInfiniteTransition(label = "bar-pulse")
+    val dotScale by pulse.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            tween(if (isSpeaking) 700 else 1200, easing = LinearEasing),
+            tween(when {
+                isSpeaking -> 450
+                isThinking -> 650
+                else -> 900
+            }, easing = LinearEasing),
             RepeatMode.Reverse,
         ),
-        label = "outerScale",
-    )
-    val innerAlpha by pulse.animateFloat(
-        initialValue = 0.6f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Reverse),
-        label = "innerAlpha",
+        label = "dotScale",
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
-        contentAlignment = Alignment.Center,
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
+        tonalElevation = 4.dp,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Pulsing avatar
-            Box(contentAlignment = Alignment.Center) {
-                // Outer pulse ring
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Pulsing dot
                 Box(
                     modifier = Modifier
-                        .size(120.dp * outerScale)
-                        .background(
-                            color = (if (isSpeaking) FtdCyan else MaterialTheme.colorScheme.primary)
-                                .copy(alpha = 0.15f),
-                            shape = CircleShape,
-                        ),
+                        .size(10.dp * dotScale)
+                        .background(accentColor, CircleShape),
                 )
-                // Middle ring
-                Box(
-                    modifier = Modifier
-                        .size(100.dp)
-                        .background(
-                            color = (if (isSpeaking) FtdCyan else MaterialTheme.colorScheme.primary)
-                                .copy(alpha = 0.25f),
-                            shape = CircleShape,
-                        ),
-                )
+                Spacer(Modifier.width(10.dp))
                 // Leroy avatar
                 Image(
                     painter = painterResource(id = R.drawable.ic_leroy),
-                    contentDescription = "Leroy",
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape),
-                    alpha = innerAlpha,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp).clip(CircleShape),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = when (voiceState) {
+                        VoiceCallState.CONNECTING -> "Connecting..."
+                        VoiceCallState.THINKING -> "Leroy thinking..."
+                        VoiceCallState.SPEAKING -> "Leroy speaking"
+                        else -> "Listening"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
 
-            Spacer(Modifier.height(32.dp))
-
-            Text(
-                text = when (voiceState) {
-                    VoiceCallState.CONNECTING -> "Connecting to Leroy..."
-                    VoiceCallState.LISTENING -> "Listening..."
-                    VoiceCallState.SPEAKING -> "Leroy is speaking"
-                    else -> ""
-                },
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            Text(
-                text = when (voiceState) {
-                    VoiceCallState.LISTENING -> "Speak naturally — Leroy hears you"
-                    VoiceCallState.SPEAKING -> "Tap End Call to stop"
-                    else -> ""
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(48.dp))
-
-            // End call button
-            IconButton(
+            // End call pill
+            Surface(
                 onClick = onEndCall,
-                modifier = Modifier.size(64.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                ),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
             ) {
-                Icon(
-                    Icons.Filled.CallEnd,
-                    contentDescription = "End call",
-                    modifier = Modifier.size(28.dp),
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.CallEnd,
+                        contentDescription = "End call",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "End",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
             }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "End Call",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -418,6 +401,8 @@ private fun ChatMessageList(
     isStreaming: Boolean,
     thinkingText: String,
     modifier: Modifier = Modifier,
+    speakingWords: List<String> = emptyList(),
+    speakingWordIndex: Int = -1,
 ) {
     val listState = rememberLazyListState()
 
@@ -428,7 +413,7 @@ private fun ChatMessageList(
     }
 
     if (messages.isEmpty() && !isStreaming) {
-        EmptyChat()
+        EmptyChat(modifier = modifier)
     } else {
         LazyColumn(
             state = listState,
@@ -437,7 +422,13 @@ private fun ChatMessageList(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(messages, key = { it.id }) { msg ->
-                ChatBubble(msg)
+                val isLastLeroy = msg.role == "leroy" && msg == messages.lastOrNull { it.role == "leroy" }
+                val showHighlight = isLastLeroy && speakingWords.isNotEmpty() && speakingWordIndex >= 0
+                ChatBubble(
+                    msg = msg,
+                    highlightWords = if (showHighlight) speakingWords else emptyList(),
+                    highlightedIndex = if (showHighlight) speakingWordIndex else -1,
+                )
             }
             if (isStreaming && thinkingText.isNotBlank()) {
                 item(key = "thinking") {
@@ -453,9 +444,9 @@ private fun ChatMessageList(
 }
 
 @Composable
-private fun EmptyChat() {
+private fun EmptyChat(modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -480,9 +471,14 @@ private fun EmptyChat() {
 }
 
 @Composable
-private fun ChatBubble(msg: ChatMessage) {
+private fun ChatBubble(
+    msg: ChatMessage,
+    highlightWords: List<String> = emptyList(),
+    highlightedIndex: Int = -1,
+) {
     val isUser = msg.role == "user"
     val alignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+    val FtdCyan = Color(0xFF00BCD4)
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -535,15 +531,43 @@ private fun ChatBubble(msg: ChatMessage) {
                             )
                         }
                     }
-                    Text(
-                        msg.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = when {
-                            msg.isError -> MaterialTheme.colorScheme.onErrorContainer
-                            isUser -> MaterialTheme.colorScheme.onPrimary
-                            else -> MaterialTheme.colorScheme.onSurface
-                        },
-                    )
+
+                    if (highlightWords.isNotEmpty() && !isUser) {
+                        // Word-by-word highlighted text while Leroy speaks
+                        val baseColor = MaterialTheme.colorScheme.onSurface
+                        val annotated = buildAnnotatedString {
+                            highlightWords.forEachIndexed { i, word ->
+                                val isPast = i < highlightedIndex
+                                val isCurrent = i == highlightedIndex
+                                withStyle(
+                                    androidx.compose.ui.text.SpanStyle(
+                                        color = when {
+                                            isCurrent -> FtdCyan
+                                            isPast -> baseColor
+                                            else -> baseColor.copy(alpha = 0.35f)
+                                        },
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        background = if (isCurrent) FtdCyan.copy(alpha = 0.12f) else Color.Transparent,
+                                    ),
+                                ) { append(word) }
+                                if (i < highlightWords.lastIndex) append(" ")
+                            }
+                        }
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        Text(
+                            msg.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = when {
+                                msg.isError -> MaterialTheme.colorScheme.onErrorContainer
+                                isUser -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -190,6 +190,7 @@ data class RepairOrderSummary(
     val customerLastName: String? = null,
     val customerPhone: String? = null,
     val techDisplayName: String? = null,
+    val photoCount: Int = 0,
 ) {
     val vehicleLabel: String
         get() = listOfNotNull(vehicleYear?.toString(), vehicleMake, vehicleModel).joinToString(" ").trim().ifEmpty { "Unassigned vehicle" }
@@ -223,6 +224,7 @@ data class InlineVehicle(
 
 @Serializable
 data class CreateRepairOrderRequest(
+    val shopId: Int? = null,
     val customerId: Int? = null,
     val customer: InlineCustomer? = null,
     val vehicleId: Int? = null,
@@ -291,7 +293,39 @@ data class RepairOrderDetail(
     val authorizations: List<AuthorizationSummary> = emptyList(),
     val notificationHistory: List<NotificationLogEntry> = emptyList(),
     val deferredWork: List<DeferredWork> = emptyList(),
+    val media: List<RepairOrderMedia> = emptyList(),
     val aiConclusion: AiConclusion? = null,
+)
+
+// ── Repair Order Media ──────────────────────────────────────────────────────
+
+@Serializable
+data class RepairOrderMedia(
+    val id: Int,
+    val shopId: Int,
+    val repairOrderId: Int,
+    val uploadedById: Int? = null,
+    val mediaType: String = "photo",
+    val storageKey: String,
+    val thumbnailKey: String? = null,
+    val caption: String? = null,
+    val url: String? = null,
+    val thumbnailUrl: String? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class CreateRepairOrderMediaRequest(
+    val mediaType: String = "photo",
+    val filename: String? = null,
+    val caption: String? = null,
+    val dataBase64: String? = null,
+)
+
+@Serializable
+data class UpdateRepairOrderMediaRequest(
+    val caption: String? = null,
 )
 
 // ── Findings ────────────────────────────────────────────────────────────────

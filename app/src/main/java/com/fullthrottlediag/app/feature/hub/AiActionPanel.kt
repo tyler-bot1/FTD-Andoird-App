@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -54,7 +53,7 @@ import com.mikepenz.markdown.m3.markdownTypography
 fun AiActionPanel(
     state: AiSummaryState,
     onAnalyzeNow: () -> Unit,
-    onDeepAnalysis: () -> Unit,
+    onDeepAnalysis: () -> Unit = onAnalyzeNow,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -64,7 +63,6 @@ fun AiActionPanel(
                 ActionButtonRow(
                     isLoading = false,
                     onAnalyzeNow = onAnalyzeNow,
-                    onDeepAnalysis = onDeepAnalysis,
                 )
             }
             is AiSummaryState.Loading -> {
@@ -77,7 +75,6 @@ fun AiActionPanel(
                 ActionButtonRow(
                     isLoading = false,
                     onAnalyzeNow = onAnalyzeNow,
-                    onDeepAnalysis = onDeepAnalysis,
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(
@@ -100,7 +97,6 @@ fun AiActionPanel(
                 ResultCard(
                     diagnosis = state.diagnosis,
                     onRunAgain = onAnalyzeNow,
-                    onDeepAnalysis = onDeepAnalysis,
                 )
             }
         }
@@ -164,45 +160,26 @@ private fun StreamingCard(partialText: String?, onCancel: () -> Unit) {
 private fun ActionButtonRow(
     isLoading: Boolean,
     onAnalyzeNow: () -> Unit,
-    onDeepAnalysis: () -> Unit,
 ) {
-    Row(
+    Button(
+        onClick = onAnalyzeNow,
+        enabled = !isLoading,
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+        shape = RoundedCornerShape(8.dp),
     ) {
-        Button(
-            onClick = onAnalyzeNow,
-            enabled = !isLoading,
-            modifier = Modifier.weight(1f),
-            colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
-            shape = RoundedCornerShape(8.dp),
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    color = FtdGray100,
-                    strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Analyzing…", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold))
-            } else {
-                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Analyze Now", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 11.sp))
-            }
-        }
-        OutlinedButton(
-            onClick = onDeepAnalysis,
-            modifier = Modifier.weight(1f),
-            border = BorderStroke(1.dp, FtdInfo),
-            shape = RoundedCornerShape(8.dp),
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = null, tint = FtdInfo, modifier = Modifier.size(16.dp))
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = FtdGray100,
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Analyzing…", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold))
+        } else {
+            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Column {
-                Text("Deep Analysis", style = FtdHudTileLabel.copy(color = FtdInfo, fontWeight = FontWeight.Bold, fontSize = 11.sp))
-                Text("Guided agent · Q&A", style = FtdHudTileLabel.copy(color = FtdGray400, fontSize = 8.sp))
-            }
+            Text("Analyze with Leroy", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 11.sp))
         }
     }
 }
@@ -211,7 +188,6 @@ private fun ActionButtonRow(
 private fun ResultCard(
     diagnosis: com.fullthrottlediag.app.core.model.StructuredDiagnosis,
     onRunAgain: () -> Unit,
-    onDeepAnalysis: () -> Unit,
 ) {
     val fullContent = diagnosis.rawMarkdown?.takeIf { it.isNotBlank() }
         ?: diagnosis.summary.ifBlank { "Analysis complete" }
@@ -230,7 +206,7 @@ private fun ResultCard(
                 Icon(Icons.Filled.Bolt, contentDescription = null, tint = FtdOrange, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "Claude's Diagnosis",
+                    "Leroy's Diagnosis",
                     style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold),
                     modifier = Modifier.weight(1f),
                 )
@@ -252,18 +228,6 @@ private fun ResultCard(
                     typography = ftdMarkdownTypography(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onDeepAnalysis,
-                modifier = Modifier.fillMaxWidth().height(32.dp),
-                border = BorderStroke(1.dp, FtdInfo),
-                shape = RoundedCornerShape(6.dp),
-            ) {
-                Icon(Icons.Filled.Search, contentDescription = null, tint = FtdInfo, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Deep Analysis", style = FtdHudTileLabel.copy(color = FtdInfo, fontWeight = FontWeight.Bold, fontSize = 10.sp))
             }
         }
     }

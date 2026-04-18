@@ -6,6 +6,7 @@ import com.fullthrottlediag.app.core.api.FtdShopApiService
 import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.security.TokenStore
 import com.fullthrottlediag.app.core.net.RetryInterceptor
+import com.fullthrottlediag.app.core.net.SuperAdminShopScopeInterceptor
 import com.fullthrottlediag.app.core.telemetry.ApiInstrumentInterceptor
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
@@ -164,8 +165,19 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    @Named("shop_client")
+    fun provideShopOkHttpClient(
+        client: OkHttpClient,
+        lazyAuth: dagger.Lazy<com.fullthrottlediag.app.core.repository.AuthRepository>,
+    ): OkHttpClient =
+        client.newBuilder()
+            .addInterceptor(SuperAdminShopScopeInterceptor(lazyAuth))
+            .build()
+
+    @Provides
+    @Singleton
     @Named("shop")
-    fun provideShopRetrofit(client: OkHttpClient, json: Json): Retrofit =
+    fun provideShopRetrofit(@Named("shop_client") client: OkHttpClient, json: Json): Retrofit =
         Retrofit.Builder()
             .baseUrl(BuildConfig.SHOP_API_BASE_URL.trimEnd('/') + "/")
             .client(client)

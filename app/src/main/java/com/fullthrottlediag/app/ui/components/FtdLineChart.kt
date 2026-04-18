@@ -83,6 +83,9 @@ fun FtdLineChart(
     val primarySeries = series.firstOrNull { s -> s.values.any { it != null } } ?: series.first()
     val primaryNonNull = primarySeries.values.filterNotNull()
 
+    val yAxisLabel = if (series.size == 1) "${primarySeries.label} (${primarySeries.unit})"
+                     else series.joinToString(" / ") { it.unit }.ifBlank { "Value" }
+
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -92,7 +95,7 @@ fun FtdLineChart(
         ) {
             Column(
                 modifier = Modifier
-                    .width(40.dp)
+                    .width(44.dp)
                     .fillMaxHeight()
                     .padding(end = 4.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
@@ -117,7 +120,6 @@ fun FtdLineChart(
                     val usableH = size.height - padTop - padBottom
                     val w = size.width
 
-                    // Horizontal grid at max, mid, min
                     listOf(yMax, yMid, yMin).forEach { yVal ->
                         val y = padTop + usableH * (1.0 - (yVal - yMin) / yRange).toFloat()
                         drawLine(
@@ -142,19 +144,25 @@ fun FtdLineChart(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Oldest", style = axisLabelStyle, color = axisColor)
-                    if (maxLen > 2) {
-                        Text("Mid", style = axisLabelStyle, color = axisColor)
-                    } else {
-                        Spacer(Modifier.width(1.dp))
-                    }
+                    Text("Time →", style = axisLabelStyle, color = axisColor.copy(alpha = 0.6f))
                     Text("Now", style = axisLabelStyle, color = axisColor)
                 }
             }
         }
+        // Y-axis unit label
+        Text(
+            yAxisLabel,
+            style = axisLabelStyle,
+            color = axisColor.copy(alpha = 0.6f),
+            modifier = Modifier.padding(start = 44.dp, top = 2.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
 
         if (showLegend) {
             Spacer(Modifier.height(8.dp))

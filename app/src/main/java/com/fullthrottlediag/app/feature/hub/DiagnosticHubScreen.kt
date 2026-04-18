@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
@@ -98,7 +97,6 @@ fun DiagnosticHubScreen(
     onBack: () -> Unit = {},
     onNavigateToSession: (Int) -> Unit = {},
     onNavigateToAiAnalysis: (Int) -> Unit = {},
-    onNavigateToInvestigation: (Int) -> Unit = {},
     onNavigateToLiveData: () -> Unit = {},
     onNavigateToCodes: () -> Unit = {},
     viewModel: DiagnosticHubViewModel = hiltViewModel(),
@@ -195,7 +193,6 @@ fun DiagnosticHubScreen(
                                 onLiveData = onNavigateToLiveData,
                                 onCodes = onNavigateToCodes,
                                 onAnalyzeNow = { onNavigateToAiAnalysis(s.sid) },
-                                onDeepAnalysis = { onNavigateToInvestigation(s.sid) },
                                 onViewSession = { onNavigateToSession(s.sid) },
                                 onEndSession = { viewModel.endSession() },
                             )
@@ -250,7 +247,6 @@ private fun DiagnosticEntryHub(
     onLiveData: () -> Unit,
     onCodes: () -> Unit,
     onAnalyzeNow: () -> Unit,
-    onDeepAnalysis: () -> Unit,
     onViewSession: () -> Unit,
     onEndSession: () -> Unit,
 ) {
@@ -282,7 +278,6 @@ private fun DiagnosticEntryHub(
             onLiveData = onLiveData,
             onCodes = onCodes,
             onAnalyzeNow = onAnalyzeNow,
-            onDeepAnalysis = onDeepAnalysis,
             canAnalyze = canAnalyze,
             hasLeroyAnalysis = hasLeroyAnalysis,
         )
@@ -556,7 +551,6 @@ private fun DiagnosticQuickActions(
     onLiveData: () -> Unit,
     onCodes: () -> Unit,
     onAnalyzeNow: () -> Unit,
-    onDeepAnalysis: () -> Unit,
     canAnalyze: Boolean = true,
     hasLeroyAnalysis: Boolean = false,
 ) {
@@ -614,28 +608,50 @@ private fun DiagnosticQuickActions(
                 }
             }
         }
-        Row(
+        LeroyAnalyzeButton(
+            hasLeroyAnalysis = hasLeroyAnalysis,
+            canAnalyze = canAnalyze,
+            onClick = onAnalyzeNow,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            QuickActionCard(
-                icon = if (hasLeroyAnalysis) Icons.Filled.Forum else Icons.Filled.Analytics,
-                label = if (hasLeroyAnalysis) "Continue with Leroy" else "Analyze with Leroy",
-                subtitle = when {
+        )
+    }
+}
+
+@Composable
+private fun LeroyAnalyzeButton(
+    hasLeroyAnalysis: Boolean,
+    canAnalyze: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = onClick,
+        enabled = canAnalyze,
+        modifier = modifier.height(52.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+        shape = RoundedCornerShape(10.dp),
+    ) {
+        Image(
+            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+            contentDescription = null,
+            modifier = Modifier.size(24.dp).clip(CircleShape),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(
+                if (hasLeroyAnalysis) "Continue with Leroy" else "Analyze with Leroy",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = FtdGray100,
+                ),
+            )
+            Text(
+                when {
                     hasLeroyAnalysis -> "Continue prior diagnosis"
-                    canAnalyze -> "Quick AI diagnosis"
+                    canAnalyze -> "AI-powered diagnostics"
                     else -> "Connect or record first"
                 },
-                onClick = onAnalyzeNow,
-                enabled = canAnalyze,
-                modifier = Modifier.weight(1f),
-            )
-            QuickActionCard(
-                icon = Icons.Filled.Psychology,
-                label = "Investigate with Leroy",
-                subtitle = "Guided AI investigation",
-                onClick = onDeepAnalysis,
-                modifier = Modifier.weight(1f),
+                style = FtdHudTileLabel.copy(color = FtdGray100.copy(alpha = 0.7f)),
             )
         }
     }

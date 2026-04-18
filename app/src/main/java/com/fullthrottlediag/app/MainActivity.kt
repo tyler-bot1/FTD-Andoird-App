@@ -5,8 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,7 +21,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,11 +31,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -47,12 +54,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
+import com.fullthrottlediag.app.core.tracking.ActiveLeroyTracker
 import com.fullthrottlediag.app.core.voice.VoiceCallManager
 import com.fullthrottlediag.app.core.voice.VoiceCallState
 import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.ui.components.FtdBottomNavBar
 import com.fullthrottlediag.app.ui.components.FtdGridBackground
 import com.fullthrottlediag.app.ui.navigation.FtdNavGraph
+import com.fullthrottlediag.app.ui.navigation.LeroyBannerViewModel
 import com.fullthrottlediag.app.ui.navigation.NavBadgeViewModel
 import com.fullthrottlediag.app.ui.navigation.Screen
 import com.fullthrottlediag.app.ui.theme.FtdCyan
@@ -116,6 +125,9 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
         val badgeSessions by navBadgeViewModel.sessions.collectAsState()
         val activeSessionsBadge = badgeSessions.count { it.status != "complete" }
 
+        val leroyBannerViewModel: LeroyBannerViewModel = hiltViewModel(activity)
+        val activeLeroyInfo by leroyBannerViewModel.activeLeroyInfo.collectAsState()
+
         // Track screen transitions for telemetry context
         LaunchedEffect(currentRoute) {
             val screen = currentRoute ?: "unknown"
@@ -123,12 +135,9 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
             Timber.tag("Nav").i("screen=$screen")
         }
 
-        val hideFabRoutes = setOf(
-            Screen.Login.route,
-            Screen.LeroyChat.route,
-            Screen.Leroy.route,
-        )
-        val showFab = currentRoute != null && currentRoute !in hideFabRoutes && isLoggedIn
+        // Show the Leroy activity banner on every screen except the Leroy screen itself
+        val onLeroyScreen = currentRoute?.startsWith("leroy/") == true && currentRoute != Screen.LeroyChat.route
+        val showLeroyBanner = activeLeroyInfo != null && !onLeroyScreen && isLoggedIn
 
         val voiceState by voiceCallManager.state.collectAsState()
         val voiceDuration by voiceCallManager.callDurationSec.collectAsState()
@@ -137,64 +146,133 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
 
         if (authChecked) {
             FtdGridBackground {
-                Scaffold(
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    contentColor   = androidx.compose.ui.graphics.Color.White,
-                    floatingActionButton = {
-                        if (showFab) {
-                            FloatingActionButton(
-                                onClick = {
-                                    navController.navigate(Screen.LeroyChat.noSession()) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                containerColor = FtdCyan,
-                                shape = CircleShape,
-                                elevation = FloatingActionButtonDefaults.elevation(6.dp),
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_leroy),
-                                    contentDescription = "Chat with Leroy",
-                                    modifier = Modifier.size(32.dp).clip(CircleShape),
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        contentColor   = androidx.compose.ui.graphics.Color.White,
+                        bottomBar = {
+                            if (showBottomNav) {
+                                FtdBottomNavBar(
+                                    navController = navController,
+                                    sessionsTabBadgeCount = activeSessionsBadge,
+                                    shopFeatures = shopFeatures,
                                 )
                             }
-                        }
-                    },
-                    bottomBar = {
-                        if (showBottomNav) {
-                            FtdBottomNavBar(
-                                navController = navController,
-                                sessionsTabBadgeCount = activeSessionsBadge,
-                                shopFeatures = shopFeatures,
-                            )
-                        }
-                    },
-                ) { innerPadding ->
-                    Column(modifier = Modifier.padding(innerPadding)) {
-                        AnimatedVisibility(
-                            visible = voiceActive && !onLeroyChatScreen,
-                            enter = expandVertically(),
-                            exit = shrinkVertically(),
-                        ) {
-                            VoiceCallBanner(
-                                voiceState = voiceState,
-                                durationSec = voiceDuration,
-                                onTap = {
-                                    navController.navigate(Screen.LeroyChat.noSession()) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onEnd = { voiceCallManager.endCall() },
-                            )
-                        }
+                        },
+                    ) { innerPadding ->
+                        Column(modifier = Modifier.padding(innerPadding)) {
+                            AnimatedVisibility(
+                                visible = voiceActive && !onLeroyChatScreen,
+                                enter = expandVertically(),
+                                exit = shrinkVertically(),
+                            ) {
+                                VoiceCallBanner(
+                                    voiceState = voiceState,
+                                    durationSec = voiceDuration,
+                                    onTap = {
+                                        navController.navigate(Screen.LeroyChat.noSession()) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onEnd = { voiceCallManager.endCall() },
+                                )
+                            }
 
-                        FtdNavGraph(
-                            navController    = navController,
-                            startDestination = startDestination,
-                            modifier         = Modifier.weight(1f),
-                        )
+                            AnimatedVisibility(
+                                visible = showLeroyBanner,
+                                enter = expandVertically(),
+                                exit = shrinkVertically(),
+                            ) {
+                                activeLeroyInfo?.let { info ->
+                                    LeroyActivityBanner(
+                                        statusMessage = info.statusMessage,
+                                        needsInput = info.needsInput,
+                                        onTap = {
+                                            navController.navigate(Screen.Leroy.withId(info.sessionId)) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            FtdNavGraph(
+                                navController    = navController,
+                                startDestination = startDestination,
+                                modifier         = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeroyActivityBanner(
+    statusMessage: String,
+    needsInput: Boolean,
+    onTap: () -> Unit,
+) {
+    val pulse = rememberInfiniteTransition(label = "leroyBannerPulse")
+    val dotAlpha by pulse.animateFloat(
+        initialValue = 0.6f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dotAlpha",
+    )
+
+    val bannerColor = if (needsInput)
+        androidx.compose.ui.graphics.Color(0xFFFFC107) // Amber — needs attention
+    else
+        androidx.compose.ui.graphics.Color(0xFF1565C0) // Dark blue — running
+
+    Box(
+        modifier = androidx.compose.ui.Modifier
+            .fillMaxWidth()
+            .background(bannerColor)
+            .clickable(onClick = onTap)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Column(modifier = androidx.compose.ui.Modifier.fillMaxWidth()) {
+            Row(
+                modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_leroy),
+                        contentDescription = null,
+                        modifier = androidx.compose.ui.Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .alpha(dotAlpha),
+                    )
+                    Spacer(androidx.compose.ui.Modifier.width(8.dp))
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = androidx.compose.ui.graphics.Color.White,
+                    )
+                }
+                Text(
+                    text = if (needsInput) "Tap to answer ›" else "Tap to view ›",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                )
+            }
+            if (!needsInput) {
+                Spacer(androidx.compose.ui.Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f),
+                    trackColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.2f),
+                )
             }
         }
     }
@@ -211,8 +289,10 @@ private fun VoiceCallBanner(
     val seconds = durationSec % 60
     val timeText = "%d:%02d".format(minutes, seconds)
 
+    val FtdAmber = androidx.compose.ui.graphics.Color(0xFFFFC107)
     val bannerColor = when (voiceState) {
         VoiceCallState.SPEAKING -> FtdCyan
+        VoiceCallState.THINKING -> FtdAmber
         VoiceCallState.CONNECTING -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -239,6 +319,7 @@ private fun VoiceCallBanner(
                 Text(
                     text = when (voiceState) {
                         VoiceCallState.CONNECTING -> "Connecting..."
+                        VoiceCallState.THINKING -> "Leroy thinking..."
                         VoiceCallState.SPEAKING -> "Leroy speaking"
                         else -> "Leroy listening"
                     },

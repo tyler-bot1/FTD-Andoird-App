@@ -1,7 +1,10 @@
 package com.fullthrottlediag.app.feature.shop
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -253,33 +259,74 @@ private fun LaborLineCard(line: LaborLine, onRemove: () -> Unit) {
 @Composable
 private fun PartLineCard(line: PartLine, onRemove: () -> Unit) {
     val lineTotal = line.quantity * line.unitPriceCents
+    val context = LocalContext.current
     Card(
         colors = CardDefaults.cardColors(containerColor = FtdCardBg),
         border = BorderStroke(1.dp, FtdBorder),
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(line.description, color = FtdGray100, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "${line.quantity} × ${formatCurrency(line.unitPriceCents)}",
-                    color = FtdGray400,
-                    fontSize = 12.sp,
-                )
-                line.partNumber?.let {
-                    Text("PN: $it", color = FtdGray400, fontSize = 11.sp)
+        Column {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(line.description, color = FtdGray100, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${line.quantity} × ${formatCurrency(line.unitPriceCents)}",
+                        color = FtdGray400,
+                        fontSize = 12.sp,
+                    )
+                    line.partNumber?.let {
+                        Text("PN: $it", color = FtdGray400, fontSize = 11.sp)
+                    }
+                    line.partType?.let {
+                        Text(it.replaceFirstChar { c -> c.uppercase() }, color = FtdCyan, fontSize = 11.sp)
+                    }
+                    if (line.status == "provisional") {
+                        Text("Suggested by Leroy", color = FtdCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
-                line.partType?.let {
-                    Text(it.replaceFirstChar { c -> c.uppercase() }, color = FtdCyan, fontSize = 11.sp)
+                Text(formatCurrency(lineTotal), color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                IconButton(onClick = onRemove) {
+                    Icon(Icons.Default.Delete, contentDescription = "Remove", tint = FtdError)
                 }
             }
-            Text(formatCurrency(lineTotal), color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            IconButton(onClick = onRemove) {
-                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = FtdError)
+            line.searchUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                // Link-preview style card — tapping opens the vendor search page.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                        .background(FtdGray700.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.ShoppingCart,
+                        contentDescription = null,
+                        tint = FtdCyan,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Search on RockAuto", color = FtdCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(url, color = FtdGray400, fontSize = 10.sp, maxLines = 1)
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open link",
+                        tint = FtdCyan,
+                    )
+                }
             }
         }
     }

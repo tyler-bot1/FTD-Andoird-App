@@ -4,10 +4,13 @@ import com.fullthrottlediag.app.BuildConfig
 import com.fullthrottlediag.app.core.net.OkHttpSse
 import com.fullthrottlediag.app.core.model.LeroyFeedbackRequest
 import com.fullthrottlediag.app.core.model.LeroyHistoryResponse
+import com.fullthrottlediag.app.core.model.LeroyHubHistoryResponse
+import com.fullthrottlediag.app.core.model.LeroyHubMessagesResponse
 import com.fullthrottlediag.app.core.model.LeroyMessageItem
 import com.fullthrottlediag.app.core.model.LeroyMessagesResponse
 import com.fullthrottlediag.app.core.model.LeroyReplyRequest
 import com.fullthrottlediag.app.core.model.LeroySessionSummary
+import com.fullthrottlediag.app.core.model.LeroySnapshotResult
 import com.fullthrottlediag.app.core.model.LeroyStartRequest
 import com.fullthrottlediag.app.core.util.FtdResult
 import kotlinx.coroutines.Dispatchers
@@ -139,19 +142,25 @@ class LeroyStreamRepository @Inject constructor(
     }
 
     /**
-     * POST a technician reply to a paused Leroy interaction.
+     * POST a technician reply to a paused Leroy interaction, then open a fresh SSE stream
+     * to receive the resumed events.
      *
-     * Does NOT open a second SSE stream. The original stream opened by [startLeroy] remains
-     * live while the graph is paused at an interrupt — it will automatically receive the
-     * resumed events once the graph continues. Opening a second consumer on the same
-     * asyncio.Queue would split events between two connections and break the UI state.
+     * Why reopen the stream: when the Python agent hits an `ask_technician` interrupt,
+     * it emits a terminal `None` on the event queue and `remove_queue(leroy_id)` runs in
+     * the SSE generator's `finally`. That closes the original stream connection. When the
+     * client POSTs a reply, `resume_leroy` creates a brand new queue and re-emits events
+     * into it — so the client MUST open a new GET stream to receive them. Without this,
+     * the UI hangs forever after submit/skip with no feedback.
+     *
+     * Returns a Flow of raw SSE `data:` payloads (JSON strings). The flow completes when
+     * the backend signals done (final_answer, error, or another pause).
      */
-    suspend fun replyToLeroy(
+    fun replyToLeroy(
         sessionId: Int,
         leroyId: String,
         answer: String,
         replyType: String = "technician_answer",
-    ) {
+    ): Flow<String> = channelFlow {
         val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
         val replyUrl = "$baseUrl/diagnostics/sessions/$sessionId/leroy/$leroyId/reply"
         val bodyJson = json.encodeToString(
@@ -169,6 +178,58 @@ class LeroyStreamRepository @Inject constructor(
                 Timber.tag("API").d("POST /leroy/reply response status=${response.code}")
                 if (!response.isSuccessful) throw IOException("Leroy reply failed: HTTP ${response.code}")
             }
+        }
+
+        val streamUrl = "$baseUrl/diagnostics/sessions/$sessionId/leroy/$leroyId/stream"
+        Timber.tag("API").d("GET /leroy/$leroyId/stream (resume after reply)")
+        val streamReq = Request.Builder()
+            .url(streamUrl)
+            .get()
+            .header("Accept", "text/event-stream")
+            .build()
+
+        try {
+            OkHttpSse.readEventStream(
+                sseHttpClient,
+                streamReq,
+                onStatus = { code -> Timber.tag("API").d("GET /leroy/resume stream response status=$code") },
+            ) { data ->
+                send(data)
+                true
+            }
+        } catch (e: Exception) {
+            Timber.tag("API").e(e, "replyToLeroy resume stream error leroyId=$leroyId")
+            throw e
+        }
+    }
+
+    /**
+     * Open a fresh SSE stream against an existing Leroy interaction. Used when the app
+     * reopens the Leroy screen while analysis is still running in the background (e.g.
+     * the technician navigated away and came back via the persistent banner).
+     */
+    fun openLeroyStream(sessionId: Int, leroyId: String): Flow<String> = channelFlow {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val streamUrl = "$baseUrl/diagnostics/sessions/$sessionId/leroy/$leroyId/stream"
+        Timber.tag("API").d("GET /leroy/$leroyId/stream (reopen)")
+        val streamReq = Request.Builder()
+            .url(streamUrl)
+            .get()
+            .header("Accept", "text/event-stream")
+            .build()
+
+        try {
+            OkHttpSse.readEventStream(
+                sseHttpClient,
+                streamReq,
+                onStatus = { code -> Timber.tag("API").d("GET /leroy/reopen stream response status=$code") },
+            ) { data ->
+                send(data)
+                true
+            }
+        } catch (e: Exception) {
+            Timber.tag("API").e(e, "openLeroyStream error leroyId=$leroyId")
+            throw e
         }
     }
 
@@ -194,6 +255,26 @@ class LeroyStreamRepository @Inject constructor(
                 json.parseToJsonElement(body).jsonObject["token"]?.jsonPrimitive?.contentOrNull
                     ?: throw IOException("No token in voice token response")
             }
+        }
+    }
+
+    suspend fun fetchLeroySnapshot(sessionId: Int, leroyId: String): FtdResult<LeroySnapshotResult> {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/diagnostics/sessions/$sessionId/leroy/$leroyId"
+        Timber.tag("API").d("GET /leroy/$leroyId (snapshot)")
+        val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+        return try {
+            withContext(Dispatchers.IO) {
+                sseHttpClient.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext FtdResult.Error("HTTP ${response.code}")
+                    val body = response.body?.string() ?: return@withContext FtdResult.Error("Empty body")
+                    val parsed = json.decodeFromString(LeroySnapshotResult.serializer(), body)
+                    FtdResult.Success(parsed)
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("API").e(e, "fetchLeroySnapshot error")
+            FtdResult.Error(e.message ?: "Network error")
         }
     }
 
@@ -258,6 +339,58 @@ class LeroyStreamRepository @Inject constructor(
             }
         } catch (e: Exception) {
             Timber.tag("API").e(e, "fetchLeroyHistory error")
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    /**
+     * Cross-session paginated Leroy history for the Hub screen.
+     *
+     * @param type one of "all", "chat", "diagnosis"
+     */
+    suspend fun fetchLeroyHubHistory(
+        type: String,
+        page: Int,
+        pageSize: Int,
+    ): FtdResult<LeroyHubHistoryResponse> {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/diagnostics/leroy/history?type=$type&page=$page&pageSize=$pageSize"
+        Timber.tag("API").d("GET /leroy/history type=$type page=$page")
+        val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+        return try {
+            withContext(Dispatchers.IO) {
+                sseHttpClient.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext FtdResult.Error("HTTP ${response.code}")
+                    val body = response.body?.string() ?: return@withContext FtdResult.Error("Empty body")
+                    FtdResult.Success(json.decodeFromString(LeroyHubHistoryResponse.serializer(), body))
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("API").e(e, "fetchLeroyHubHistory error")
+            FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    /** Fetch persisted messages for a past Leroy chat so the Hub can resume it. */
+    suspend fun fetchLeroyHubMessages(
+        leroyId: String,
+        page: Int = 1,
+        pageSize: Int = 200,
+    ): FtdResult<LeroyHubMessagesResponse> {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/diagnostics/leroy/$leroyId/messages?page=$page&pageSize=$pageSize"
+        Timber.tag("API").d("GET /leroy/$leroyId/messages (hub)")
+        val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+        return try {
+            withContext(Dispatchers.IO) {
+                sseHttpClient.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext FtdResult.Error("HTTP ${response.code}")
+                    val body = response.body?.string() ?: return@withContext FtdResult.Error("Empty body")
+                    FtdResult.Success(json.decodeFromString(LeroyHubMessagesResponse.serializer(), body))
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("API").e(e, "fetchLeroyHubMessages error")
             FtdResult.Error(e.message ?: "Network error")
         }
     }

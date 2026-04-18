@@ -24,6 +24,7 @@ import com.fullthrottlediag.app.feature.sessions.SessionsScreen
 import com.fullthrottlediag.app.feature.settings.SettingsScreen
 import com.fullthrottlediag.app.feature.hub.DiagnosticHubScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyChatScreen
+import com.fullthrottlediag.app.feature.leroy.LeroyHubScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyScreen
 import com.fullthrottlediag.app.feature.shop.NewRepairOrderScreen
 import com.fullthrottlediag.app.feature.shop.RepairOrderDetailScreen
@@ -146,7 +147,6 @@ fun FtdNavGraph(
                 onBack = { navController.popBackStack() },
                 onNavigateToSession = { id -> navController.navigate(Screen.SessionDetail.withId(id)) },
                 onNavigateToAiAnalysis = { id -> navController.navigate(Screen.Leroy.withId(id)) },
-                onNavigateToInvestigation = { id -> navController.navigate(Screen.Leroy.withId(id)) },
                 onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
                 onNavigateToCodes = { navController.navigate(Screen.DtcLookup.route) },
             )
@@ -193,9 +193,25 @@ fun FtdNavGraph(
                     type = NavType.IntType
                     defaultValue = -1
                 },
+                navArgument("leroyId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) {
             LeroyChatScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Screen.LeroyHub.route) {
+            LeroyHubScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChat = { leroyId ->
+                    val route = if (leroyId != null) Screen.LeroyChat.resume(leroyId) else Screen.LeroyChat.noSession()
+                    navController.navigate(route)
+                },
+                onOpenDiagnosis = { sessionId -> navController.navigate(Screen.Leroy.withId(sessionId)) },
+            )
         }
 
         // ── Specialty tools ───────────────────────────────────────────────────
@@ -204,11 +220,17 @@ fun FtdNavGraph(
                 onNavigateToLabScope = { navController.navigate(Screen.LabScope.route) },
                 onNavigateToDynoTuning = { navController.navigate(Screen.DynoTuning.route) },
                 onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+                onNavigateToLeroyChat = { navController.navigate(Screen.LeroyChat.noSession()) },
+                onNavigateToDtcLookup = { navController.navigate(Screen.DtcLookup.route) },
+                onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
             )
         }
 
         composable(Screen.LabScope.route) {
-            LabScopeScreen(onBack = { navController.popBackStack() })
+            LabScopeScreen(
+                onBack = { navController.popBackStack() },
+                onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+            )
         }
 
         composable(Screen.DynoTuning.route) {
@@ -219,22 +241,28 @@ fun FtdNavGraph(
         }
 
         // ── Shop product routes ─────────────────────────────────────────────
+        // Every shop-only destination is wrapped in [ShopFeatureGate] so a
+        // deep-link / stale back-stack can't land a non-shop user on shop UI.
         composable(Screen.WorkflowBoard.route) {
-            WorkflowBoardScreen(
-                onOpenRepairOrder = { id -> navController.navigate(Screen.RepairOrderDetail.withId(id)) },
-                onNewRepairOrder = { navController.navigate(Screen.NewRepairOrder.route) },
-            )
+            ShopFeatureGate(navController) {
+                WorkflowBoardScreen(
+                    onOpenRepairOrder = { id -> navController.navigate(Screen.RepairOrderDetail.withId(id)) },
+                    onNewRepairOrder = { navController.navigate(Screen.NewRepairOrder.route) },
+                )
+            }
         }
 
         composable(Screen.NewRepairOrder.route) {
-            NewRepairOrderScreen(
-                onBack = { navController.popBackStack() },
-                onCreated = { id ->
-                    navController.navigate(Screen.RepairOrderDetail.withId(id)) {
-                        popUpTo(Screen.NewRepairOrder.route) { inclusive = true }
-                    }
-                },
-            )
+            ShopFeatureGate(navController) {
+                NewRepairOrderScreen(
+                    onBack = { navController.popBackStack() },
+                    onCreated = { id ->
+                        navController.navigate(Screen.RepairOrderDetail.withId(id)) {
+                            popUpTo(Screen.NewRepairOrder.route) { inclusive = true }
+                        }
+                    },
+                )
+            }
         }
 
         composable(
@@ -242,14 +270,17 @@ fun FtdNavGraph(
             arguments = listOf(navArgument("id") { type = NavType.IntType }),
         ) {
             val id = it.arguments?.getInt("id") ?: return@composable
-            RepairOrderDetailScreen(
-                repairOrderId = id,
-                onBack = { navController.popBackStack() },
-                onOpenSession = { sessionId -> navController.navigate(Screen.SessionDetail.withId(sessionId)) },
-                onStartInspection = { roId -> navController.navigate(Screen.InspectionDetail.withRoId(roId)) },
-                onCreateEstimate = { roId -> navController.navigate(Screen.EstimateEditor.forRo(roId)) },
-                onCreateInvoice = { roId -> navController.navigate(Screen.InvoiceDetail.forRo(roId)) },
-            )
+            ShopFeatureGate(navController) {
+                RepairOrderDetailScreen(
+                    repairOrderId = id,
+                    onBack = { navController.popBackStack() },
+                    onOpenSession = { sessionId -> navController.navigate(Screen.SessionDetail.withId(sessionId)) },
+                    onStartInspection = { roId -> navController.navigate(Screen.InspectionDetail.withRoId(roId)) },
+                    onCreateEstimate = { roId -> navController.navigate(Screen.EstimateEditor.forRo(roId)) },
+                    onCreateInvoice = { roId -> navController.navigate(Screen.InvoiceDetail.forRo(roId)) },
+                    onSchedule = { roId -> navController.navigate(Screen.NewAppointment.withParams(roId = roId)) },
+                )
+            }
         }
 
         composable(
@@ -257,10 +288,12 @@ fun FtdNavGraph(
             arguments = listOf(navArgument("roId") { type = NavType.IntType }),
         ) {
             val roId = it.arguments?.getInt("roId") ?: return@composable
-            InspectionScreen(
-                repairOrderId = roId,
-                onBack = { navController.popBackStack() },
-            )
+            ShopFeatureGate(navController) {
+                InspectionScreen(
+                    repairOrderId = roId,
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
 
         composable(
@@ -272,11 +305,13 @@ fun FtdNavGraph(
         ) {
             val roId = it.arguments?.getInt("roId") ?: return@composable
             val estId = it.arguments?.getInt("estimateId")?.takeIf { v -> v > 0 }
-            EstimateEditorScreen(
-                repairOrderId = roId,
-                estimateId = estId,
-                onBack = { navController.popBackStack() },
-            )
+            ShopFeatureGate(navController) {
+                EstimateEditorScreen(
+                    repairOrderId = roId,
+                    estimateId = estId,
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
 
         composable(
@@ -288,18 +323,22 @@ fun FtdNavGraph(
         ) {
             val roId = it.arguments?.getInt("roId") ?: return@composable
             val invId = it.arguments?.getInt("invoiceId")?.takeIf { v -> v > 0 }
-            InvoiceScreen(
-                repairOrderId = roId,
-                invoiceId = invId,
-                onBack = { navController.popBackStack() },
-            )
+            ShopFeatureGate(navController) {
+                InvoiceScreen(
+                    repairOrderId = roId,
+                    invoiceId = invId,
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
 
         // ── CRM + Scheduling routes ─────────────────────────────────────────
         composable(Screen.Customers.route) {
-            CustomersScreen(
-                onOpenCustomer = { id -> navController.navigate(Screen.CustomerDetail.withId(id)) },
-            )
+            ShopFeatureGate(navController) {
+                CustomersScreen(
+                    onOpenCustomer = { id -> navController.navigate(Screen.CustomerDetail.withId(id)) },
+                )
+            }
         }
 
         composable(
@@ -307,24 +346,30 @@ fun FtdNavGraph(
             arguments = listOf(navArgument("id") { type = NavType.IntType }),
         ) {
             val id = it.arguments?.getInt("id") ?: return@composable
-            CustomerDetailScreen(
-                customerId = id,
-                onBack = { navController.popBackStack() },
-                onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
-                onNewAppointment = { customerId ->
-                    navController.navigate(Screen.NewAppointment.withParams(customerId = customerId))
-                },
-            )
+            ShopFeatureGate(navController) {
+                CustomerDetailScreen(
+                    customerId = id,
+                    onBack = { navController.popBackStack() },
+                    onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
+                    onNewAppointment = { customerId ->
+                        navController.navigate(Screen.NewAppointment.withParams(customerId = customerId))
+                    },
+                )
+            }
         }
 
         composable(Screen.AppointmentCalendar.route) {
-            AppointmentCalendarScreen(
-                onBack = { navController.popBackStack() },
-                onNewAppointment = { iso ->
-                    navController.navigate(Screen.NewAppointment.withParams(isoDate = iso))
-                },
-                onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
-            )
+            ShopFeatureGate(navController) {
+                AppointmentCalendarScreen(
+                    onBack = { navController.popBackStack() },
+                    onNewAppointment = { iso, time ->
+                        navController.navigate(
+                            Screen.NewAppointment.withParams(isoDate = iso, isoTime = time),
+                        )
+                    },
+                    onOpenRepairOrder = { roId -> navController.navigate(Screen.RepairOrderDetail.withId(roId)) },
+                )
+            }
         }
 
         composable(
@@ -335,23 +380,75 @@ fun FtdNavGraph(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("time") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
                 navArgument("customerId") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                },
+                navArgument("roId") {
                     type = NavType.IntType
                     defaultValue = -1
                 },
             ),
         ) {
             val date = it.arguments?.getString("date")
+            val time = it.arguments?.getString("time")
             val customerId = it.arguments?.getInt("customerId")?.takeIf { v -> v > 0 }
-            NewAppointmentScreen(
-                initialDate = date,
-                preselectedCustomerId = customerId,
-                onBack = { navController.popBackStack() },
-                onCreated = { _ ->
-                    navController.popBackStack()
-                },
-            )
+            val roId = it.arguments?.getInt("roId")?.takeIf { v -> v > 0 }
+            ShopFeatureGate(navController) {
+                NewAppointmentScreen(
+                    initialDate = date,
+                    initialTime = time,
+                    preselectedCustomerId = customerId,
+                    preselectedRepairOrderId = roId,
+                    onBack = { navController.popBackStack() },
+                    onCreated = { _ ->
+                        navController.popBackStack()
+                    },
+                )
+            }
         }
 
+    }
+}
+
+/**
+ * Gate for any shop-only destination. Three states:
+ *  - Loading: /me hasn't resolved yet → show nothing (caller supplies default).
+ *  - shop_enabled=false: user opened a shop deep-link without the feature →
+ *    redirect to [Screen.DiagnosticHub] (the fallback landing for scanner-only
+ *    accounts) and pop the offending route so Back doesn't come here again.
+ *  - shop_enabled=true OR super_admin: render the protected screen.
+ *
+ * This is intentionally cheap — it reads a cached [User] from [AuthViewModel]
+ * and never hits the network itself.
+ */
+@Composable
+private fun ShopFeatureGate(
+    navController: NavHostController,
+    content: @Composable () -> Unit,
+) {
+    val authVm: AuthViewModel = hiltViewModel()
+    val user by authVm.currentUser.collectAsState()
+    val enabled = user?.let { it.shopFeatures.shop_enabled || it.isSuperAdmin }
+
+    when (enabled) {
+        null -> {
+            // Auth not loaded yet — don't render shop UI with unknown permissions,
+            // but don't redirect either (would fight a legitimate in-flight load).
+        }
+        false -> {
+            LaunchedEffect(Unit) {
+                navController.navigate(Screen.DiagnosticHub.route) {
+                    popUpTo(Screen.DiagnosticHub.route) { inclusive = false }
+                    launchSingleTop = true
+                }
+            }
+        }
+        true -> content()
     }
 }

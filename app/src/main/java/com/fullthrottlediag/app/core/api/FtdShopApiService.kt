@@ -13,7 +13,10 @@ import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
 import com.fullthrottlediag.app.core.model.ImportAiFindingsResponse
 import com.fullthrottlediag.app.core.model.RepairOrder
 import com.fullthrottlediag.app.core.model.RepairOrderDetail
+import com.fullthrottlediag.app.core.model.RepairOrderMedia
 import com.fullthrottlediag.app.core.model.RepairOrderSummary
+import com.fullthrottlediag.app.core.model.CreateRepairOrderMediaRequest
+import com.fullthrottlediag.app.core.model.UpdateRepairOrderMediaRequest
 import com.fullthrottlediag.app.core.model.UpdateCustomerRequest
 import com.fullthrottlediag.app.core.model.UpdateFindingRequest
 import com.fullthrottlediag.app.core.model.UpdateRepairOrderRequest
@@ -97,6 +100,29 @@ interface FtdShopApiService {
         @Path("id") repairOrderId: Int,
         @Body body: ImportAiFindingsRequest,
     ): Response<ImportAiFindingsResponse>
+
+    // Repair Order Media (photos/videos attached directly to the RO)
+    @GET("repair-orders/{id}/media")
+    suspend fun getRepairOrderMedia(@Path("id") repairOrderId: Int): Response<List<RepairOrderMedia>>
+
+    @POST("repair-orders/{id}/media")
+    suspend fun addRepairOrderMedia(
+        @Path("id") repairOrderId: Int,
+        @Body body: CreateRepairOrderMediaRequest,
+    ): Response<RepairOrderMedia>
+
+    @PATCH("repair-orders/{id}/media/{mediaId}")
+    suspend fun updateRepairOrderMedia(
+        @Path("id") repairOrderId: Int,
+        @Path("mediaId") mediaId: Int,
+        @Body body: UpdateRepairOrderMediaRequest,
+    ): Response<RepairOrderMedia>
+
+    @DELETE("repair-orders/{id}/media/{mediaId}")
+    suspend fun deleteRepairOrderMedia(
+        @Path("id") repairOrderId: Int,
+        @Path("mediaId") mediaId: Int,
+    ): Response<GenericOkResponse>
 
     // Customers
     @GET("customers")

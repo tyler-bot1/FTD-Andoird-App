@@ -20,6 +20,10 @@ data class PartLine(
     @SerialName("unit_price_cents") val unitPriceCents: Int,
     @SerialName("part_type") val partType: String? = null, // oem | aftermarket | remanufactured
     val status: String = "confirmed",
+    // Client-side generated link to a parts vendor search (e.g. RockAuto) so the
+    // estimate UI can render a tappable link preview card. Sent back through the
+    // server as JSON blob (estimates store lines as JSONB) so it round-trips.
+    @SerialName("search_url") val searchUrl: String? = null,
 )
 
 @Serializable

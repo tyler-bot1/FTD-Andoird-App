@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
@@ -680,10 +682,15 @@ class ObdBluetoothService @Inject constructor(
         val signals: List<String>,
     )
 
+    // Serializes focused captures so two Leroy tool calls can't interleave
+    // their reads against the same ELM327 / mock tick stream, which would
+    // scramble timing-sensitive analysis (e.g. freeze-frame + live follow-up).
+    private val captureMutex = Mutex()
+
     suspend fun captureSensorSequence(
         signals: List<String> = emptyList(),
         durationMs: Long = 10_000L,
-    ): CaptureResult {
+    ): CaptureResult = captureMutex.withLock {
         val captured = mutableListOf<ObdFrame>()
         val startMs = System.currentTimeMillis()
         val endMs = startMs + durationMs
@@ -703,7 +710,7 @@ class ObdBluetoothService @Inject constructor(
 
         val actualDuration = System.currentTimeMillis() - startMs
         Timber.tag(TAG).i("captureSensorSequence completed: ${captured.size} frames in ${actualDuration}ms signals=$signals")
-        return CaptureResult(captured, actualDuration, signals)
+        CaptureResult(captured, actualDuration, signals)
     }
 
     // Guided diagnostic tests live in [ObdGuidedTestRunner]. [runGuidedTest] is a thin

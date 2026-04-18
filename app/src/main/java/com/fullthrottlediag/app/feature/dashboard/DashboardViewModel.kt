@@ -7,7 +7,6 @@ import com.fullthrottlediag.app.core.model.User
 import com.fullthrottlediag.app.core.repository.AuthRepository
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.util.FtdResult
-import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted

@@ -6,7 +6,6 @@ import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
 import com.fullthrottlediag.app.core.util.FtdResult
-import com.fullthrottlediag.app.core.util.isAuthError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

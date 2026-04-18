@@ -5,7 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
+import com.fullthrottlediag.app.core.model.AiCause
+import com.fullthrottlediag.app.core.model.FindingSeverity
+import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
 import com.fullthrottlediag.app.core.model.LeroyAnalysisState
+import com.fullthrottlediag.app.core.tracking.ActiveLeroyTracker
+import com.fullthrottlediag.app.core.tracking.LeroyStateCache
 import com.fullthrottlediag.app.core.model.LeroyDtcItem
 import com.fullthrottlediag.app.core.model.LeroyEvent
 import com.fullthrottlediag.app.core.model.LeroyMessageItem
@@ -81,8 +86,12 @@ sealed class LeroyUiState {
 class LeroyViewModel @Inject constructor(
     private val repository: DiagnosticRepository,
     private val leroyRepository: LeroyStreamRepository,
+    private val shopRepository: com.fullthrottlediag.app.core.repository.ShopRepository,
+    private val authRepository: com.fullthrottlediag.app.core.repository.AuthRepository,
     private val workflowManager: DiagnosticWorkflowManager,
     private val obdService: ObdBluetoothService,
+    private val activeTracker: ActiveLeroyTracker,
+    private val stateCache: LeroyStateCache,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -90,6 +99,22 @@ class LeroyViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow<LeroyUiState>(LeroyUiState.Idle)
     val uiState: StateFlow<LeroyUiState> = _uiState.asStateFlow()
+
+    private val _repairOrderId = MutableStateFlow<Int?>(null)
+    val repairOrderId: StateFlow<Int?> = _repairOrderId.asStateFlow()
+
+    private val _roDetail = MutableStateFlow<com.fullthrottlediag.app.core.model.RepairOrderDetail?>(null)
+    val roDetail: StateFlow<com.fullthrottlediag.app.core.model.RepairOrderDetail?> = _roDetail.asStateFlow()
+
+    sealed class RoCreateState {
+        data object Idle : RoCreateState()
+        data object Creating : RoCreateState()
+        data class Success(val roId: Int) : RoCreateState()
+        data class Failed(val message: String) : RoCreateState()
+    }
+
+    private val _roCreateState = MutableStateFlow<RoCreateState>(RoCreateState.Idle)
+    val roCreateState: StateFlow<RoCreateState> = _roCreateState.asStateFlow()
 
     /** Compact rolling list of user-safe progress phrases shown in the ThinkingStrip. */
     private val _progressMessages = MutableStateFlow<List<String>>(emptyList())
@@ -101,8 +126,31 @@ class LeroyViewModel @Inject constructor(
 
     private val _rawThinkingBuffer = StringBuilder()
 
+    /**
+     * When true, any incoming question from the server is automatically skipped
+     * without surfacing it to the user. Set after the first manual skip so the
+     * agent concludes on its own rather than looping through follow-up questions.
+     */
+    private var skipAllQuestions = false
+
     private var leroyId: String? = null
     private var streamJob: Job? = null
+
+    /**
+     * Tracks whether we've received a terminal event (final_answer or error) on the
+     * current run. The Python backend closes the SSE stream on every pause (interrupt
+     * waiting on technician input) the same way it closes on completion, so we can't
+     * use stream-end alone to decide whether to finalize. If we hit stream-end without
+     * having seen a terminal event, we treat it as "paused, awaiting reply".
+     */
+    private var hasReceivedTerminal = false
+
+    /**
+     * The leroyId for which we've already pushed findings to the linked RO.
+     * Prevents duplicate pushes if `onStreamEnded` fires twice for the same
+     * terminal event (e.g. reconnect after background).
+     */
+    private var findingsPushedForLeroyId: String? = null
 
     private var currentAnalysis = LeroyAnalysisState()
     private val conversationLog = mutableListOf<ConversationEntry>()
@@ -122,6 +170,67 @@ class LeroyViewModel @Inject constructor(
 
     init {
         loadPriorHistory()
+        lookupLinkedRepairOrder()
+    }
+
+    private fun lookupLinkedRepairOrder() {
+        if (sessionId <= 0) return
+        viewModelScope.launch {
+            shopRepository.findRepairOrderBySessionId(sessionId)
+                .onSuccess { ro ->
+                    if (ro != null) {
+                        _repairOrderId.value = ro.id
+                        loadRoDetail(ro.id)
+                    }
+                }
+                .onFailure { Timber.tag("Leroy").w("RO lookup failed: ${it.message}") }
+        }
+    }
+
+    private fun loadRoDetail(roId: Int) {
+        viewModelScope.launch {
+            shopRepository.getRepairOrder(roId)
+                .onSuccess { detail -> _roDetail.value = detail }
+                .onFailure { Timber.tag("Leroy").w("RO detail load failed: ${it.message}") }
+        }
+    }
+
+    fun createRepairOrderForSession() {
+        if (sessionId <= 0 || _repairOrderId.value != null) return
+        if (_roCreateState.value is RoCreateState.Creating) return
+        _roCreateState.value = RoCreateState.Creating
+        viewModelScope.launch {
+            val session = runCatching { repository.getCachedSession(sessionId) }.getOrNull()
+            val resolvedShopId = session?.shopId ?: authRepository.currentUser.value?.shopId
+            val request = com.fullthrottlediag.app.core.model.CreateRepairOrderRequest(
+                shopId = resolvedShopId,
+                sessionId = sessionId,
+                customerConcern = session?.customerConcern ?: currentAnalysis.customerSummary,
+            )
+            shopRepository.createRepairOrder(request)
+                .onSuccess { ro ->
+                    _repairOrderId.value = ro.id
+                    _roCreateState.value = RoCreateState.Success(ro.id)
+                    loadRoDetail(ro.id)
+                    Timber.tag("Leroy").i("Created RO ${ro.id} for session $sessionId")
+                    if (hasReceivedTerminal) {
+                        pushAiFindingsToRepairOrder()
+                    }
+                }
+                .onFailure {
+                    _roCreateState.value = RoCreateState.Failed(it.message)
+                    Timber.tag("Leroy").w("RO creation failed: ${it.message}")
+                }
+        }
+    }
+
+    fun resetRoCreateState() {
+        _roCreateState.value = RoCreateState.Idle
+    }
+
+    fun refreshRoDetail() {
+        val roId = _repairOrderId.value ?: return
+        loadRoDetail(roId)
     }
 
     private fun loadPriorHistory() {
@@ -178,7 +287,16 @@ class LeroyViewModel @Inject constructor(
                                             ),
                                         )
                                     }
-                                    emitWorkspace(isStreaming = false)
+                                    // Completed run restored from history — make sure any stale
+                                    // "needs input" / "analyzing" banner from the tracker is cleared
+                                    // so the user doesn't see the indicator after returning. Keep
+                                    // the state cache intact so downstream shop screens can
+                                    // auto-fill from the last completed analysis.
+                                    if (activeTracker.infoFor(sessionId) != null) {
+                                        activeTracker.finish()
+                                    }
+                                    emitWorkspace(pendingQuestion = null, isStreaming = false)
+                                    saveToCache()
                                 }
                                 is FtdResult.Error -> {
                                     Timber.tag("Leroy").w("Failed to load prior messages: ${msgResult.message}")
@@ -201,6 +319,131 @@ class LeroyViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Returns true if an active/paused Leroy run exists for this session and we kicked
+     * off a reconnect instead of needing to start fresh. Lets the UI skip the auto-start
+     * branch when the technician returned from another screen.
+     *
+     * Uses a snapshot-first strategy:
+     *  - "paused" with a pending question → restore UI immediately (no stream needed)
+     *  - "running" → open a live SSE stream to catch events in flight
+     *  - "completed" / "cancelled" / not found → return false so startLeroy() runs
+     */
+    fun tryReconnectToActiveRun(): Boolean {
+        val active = activeTracker.infoFor(sessionId) ?: return false
+        val activeLeroyId = active.leroyId ?: return false
+        if (_uiState.value !is LeroyUiState.Idle && _uiState.value !is LeroyUiState.Error) return true
+
+        // ── Fast path: restore full local state from the singleton cache ──
+        // This gives the user an instant return to exactly the screen they left
+        // (thinking tokens, conversation, analysis cards — everything).
+        val restoredFromCache = restoreFromCache()
+        if (restoredFromCache) {
+            Timber.tag("Leroy").d("Cache hit — UI restored instantly for session=$sessionId")
+            workflowManager.notifyAiAnalysisStarted()
+
+            // Always reconcile with the server snapshot on return — the cached
+            // pendingQuestion may be stale if Leroy already completed while the
+            // technician was on another screen (stream was cancelled in onCleared).
+            if (!hasReceivedTerminal) {
+                streamJob = viewModelScope.launch {
+                    try {
+                        val snapshot = when (val r = leroyRepository.fetchLeroySnapshot(sessionId, activeLeroyId)) {
+                            is FtdResult.Success -> r.data
+                            else -> null
+                        }
+                        if (snapshot?.status == "running") {
+                            leroyRepository.openLeroyStream(sessionId, activeLeroyId).collect { rawJson ->
+                                handleSseEvent(rawJson)
+                            }
+                            onStreamEnded()
+                        } else if (snapshot?.status == "paused") {
+                            val pq = snapshot.pendingQuestion
+                            if (pq != null && pq.prompt.isNotBlank()) {
+                                activeTracker.setNeedsInput()
+                                emitWorkspace(
+                                    pendingQuestion = LeroyEvent.Question(pq.prompt, LeroyResponseType.from(pq.responseType), pq.options),
+                                    isStreaming = false,
+                                )
+                            } else {
+                                // No pending question on server — clear any stale cached one.
+                                activeTracker.clearNeedsInput()
+                                emitWorkspace(pendingQuestion = null, isStreaming = false)
+                            }
+                        } else if (snapshot?.status == "completed" || snapshot?.status == "cancelled") {
+                            // Server says we're done — clear any stale pendingQuestion
+                            // left over in the cache, then finalize (clears banner).
+                            hasReceivedTerminal = true
+                            emitWorkspace(pendingQuestion = null, isStreaming = false)
+                            onStreamEnded()
+                        }
+                    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.tag("Leroy").w(e, "Background reconnect stream failed (cached UI still showing)")
+                    } finally {
+                        if (hasReceivedTerminal) workflowManager.notifyAiAnalysisComplete()
+                    }
+                }
+            }
+            return true
+        }
+
+        // ── Slow path: no cache, fetch snapshot from server ──────────────
+        Timber.tag("Leroy").d("No cache — reconnecting via snapshot for leroyId=$activeLeroyId")
+        leroyId = activeLeroyId
+        hasReceivedTerminal = false
+        _uiState.value = LeroyUiState.Starting
+        _progressMessages.value = listOf(active.statusMessage)
+        workflowManager.notifyAiAnalysisStarted()
+
+        streamJob = viewModelScope.launch {
+            try {
+                val snapshot = when (val r = leroyRepository.fetchLeroySnapshot(sessionId, activeLeroyId)) {
+                    is FtdResult.Success -> r.data
+                    else -> null
+                }
+
+                when (snapshot?.status) {
+                    "paused" -> {
+                        Timber.tag("Leroy").d("Reconnect: snapshot is paused, restoring UI")
+                        val pq = snapshot.pendingQuestion
+                        val question = if (pq != null && pq.prompt.isNotBlank()) {
+                            LeroyEvent.Question(pq.prompt, LeroyResponseType.from(pq.responseType), pq.options)
+                        } else null
+                        if (question != null) activeTracker.setNeedsInput()
+                        emitWorkspace(pendingQuestion = question, isStreaming = false)
+                    }
+                    "running" -> {
+                        Timber.tag("Leroy").d("Reconnect: snapshot is running, opening stream")
+                        activeTracker.updateMessage("Reconnecting…")
+                        leroyRepository.openLeroyStream(sessionId, activeLeroyId).collect { rawJson ->
+                            handleSseEvent(rawJson)
+                        }
+                        onStreamEnded()
+                    }
+                    else -> {
+                        Timber.tag("Leroy").d("Reconnect: snapshot status=${snapshot?.status} — starting fresh")
+                        activeTracker.finish()
+                        _uiState.value = LeroyUiState.Idle
+                        startLeroy()
+                    }
+                }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag("Leroy").e(e, "Leroy reconnect error")
+                _uiState.value = LeroyUiState.Idle
+                startLeroy()
+            } finally {
+                if (hasReceivedTerminal) {
+                    workflowManager.notifyAiAnalysisComplete()
+                }
+            }
+        }
+        return true
+    }
+
     fun startLeroy() {
         if (_uiState.value !is LeroyUiState.Idle && _uiState.value !is LeroyUiState.Error) return
         val isContinuation = currentAnalysis.currentAssessment.summary.isNotBlank()
@@ -208,13 +451,17 @@ class LeroyViewModel @Inject constructor(
         if (!isContinuation) {
             currentAnalysis = LeroyAnalysisState()
             conversationLog.clear()
+            skipAllQuestions = false
+            findingsPushedForLeroyId = null
         }
         _progressMessages.value = if (isContinuation) listOf("Continuing analysis…") else emptyList()
         if (!isContinuation) {
             _thinkingStream.value = ""
             _rawThinkingBuffer.clear()
         }
+        hasReceivedTerminal = false
 
+        activeTracker.start(sessionId, if (isContinuation) "Continuing analysis…" else "Starting analysis…")
         workflowManager.notifyAiAnalysisStarted()
 
         streamJob = viewModelScope.launch {
@@ -223,7 +470,7 @@ class LeroyViewModel @Inject constructor(
                 leroyRepository.startLeroy(sessionId, request).collect { rawJson ->
                     handleSseEvent(rawJson)
                 }
-                markStreamComplete()
+                onStreamEnded()
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -234,13 +481,16 @@ class LeroyViewModel @Inject constructor(
                     lastAnalysis = currentAnalysis.takeIf { it.currentAssessment.summary.isNotBlank() },
                     conversationLog = conversationLog.toList(),
                 )
+                activeTracker.finish()
             } finally {
-                workflowManager.notifyAiAnalysisComplete()
+                if (hasReceivedTerminal) {
+                    workflowManager.notifyAiAnalysisComplete()
+                }
             }
         }
     }
 
-    fun submitReply(answer: String, replyType: String = "technician_answer") {
+    fun submitReply(answer: String, replyType: String = "technician_answer", statusHint: String = "Processing your response…") {
         Timber.tag("Leroy").d("submitReply called answer='${answer.take(50)}' replyType=$replyType leroyId=$leroyId")
         val currentLeroyId = leroyId
         if (currentLeroyId == null) {
@@ -250,33 +500,56 @@ class LeroyViewModel @Inject constructor(
             return
         }
         addConversation(ConversationIcon.INFO, "You: $answer")
-        // Clear the question and show streaming indicator — the existing streamJob (still open
-        // on the original SSE connection) will receive resumed events automatically.
+        activeTracker.updateMessage(statusHint)
+
+        // Reset thinking state so a fresh ThinkingStrip appears (like initial start)
+        _rawThinkingBuffer.clear()
+        _thinkingStream.value = ""
+        _progressMessages.value = listOf(statusHint)
+
         emitWorkspace(pendingQuestion = null, isStreaming = true)
 
-        viewModelScope.launch {
+        // Cancel any lingering stream job (it should already be ended because the backend
+        // closed the SSE on pause, but guard against races).
+        streamJob?.cancel()
+
+        // POST the reply and IMMEDIATELY open a fresh SSE stream to receive resumed events.
+        // The Python agent closes the prior stream on every interrupt, so without this
+        // reconnect the UI hangs with no feedback.
+        streamJob = viewModelScope.launch {
             try {
-                Timber.tag("Leroy").d("POSTing reply leroyId=$currentLeroyId")
+                Timber.tag("Leroy").d("POSTing reply + resuming stream leroyId=$currentLeroyId")
                 leroyRepository.replyToLeroy(sessionId, currentLeroyId, answer, replyType)
-                // No new stream opened here. The graph resumes on the server and events flow
-                // through the already-open SSE connection from startLeroy().
+                    .collect { rawJson -> handleSseEvent(rawJson) }
+                onStreamEnded()
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Timber.tag("Leroy").e(e, "Leroy reply POST error")
+                Timber.tag("Leroy").e(e, "Leroy reply+resume error")
                 addConversation(ConversationIcon.ERROR, e.message ?: "Reply failed", isError = true)
                 _uiState.value = LeroyUiState.Error(
                     message = e.message ?: "Reply failed",
                     lastAnalysis = currentAnalysis.takeIf { it.currentAssessment.summary.isNotBlank() },
                     conversationLog = conversationLog.toList(),
                 )
+                activeTracker.finish()
+            } finally {
+                if (hasReceivedTerminal) {
+                    workflowManager.notifyAiAnalysisComplete()
+                }
             }
         }
     }
 
     fun skipQuestion() {
-        Timber.tag("Leroy").d("skipQuestion called — submitting skip reply")
-        submitReply("skip — please continue diagnosis with available data and draw your best conclusion from what you have", "technician_answer")
+        Timber.tag("Leroy").d("skipQuestion called — auto-skip mode enabled")
+        skipAllQuestions = true
+        activeTracker.clearNeedsInput()
+        submitReply(
+            "skip — no additional information available. Please conclude the diagnosis with the data you have.",
+            "technician_answer",
+            statusHint = "Concluding with available data…",
+        )
     }
 
     /**
@@ -291,24 +564,16 @@ class LeroyViewModel @Inject constructor(
 
         addConversation(ConversationIcon.INFO, "You: $message")
 
-        if (currentLeroyId != null && streamJob?.isActive == true) {
-            emitWorkspace(pendingQuestion = null, isStreaming = true)
-            viewModelScope.launch {
-                try {
-                    leroyRepository.replyToLeroy(sessionId, currentLeroyId, message, "technician_question")
-                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.tag("Leroy").e(e, "sendMessage reply failed")
-                    addConversation(ConversationIcon.ERROR, e.message ?: "Send failed", isError = true)
-                    emitWorkspace()
-                }
-            }
+        if (currentLeroyId != null && hasActiveOrPausedRun()) {
+            // Reply via the submitReply path — handles POST + stream reopen uniformly.
+            submitReply(message, "technician_question")
         } else {
             _uiState.value = LeroyUiState.Starting
             currentAnalysis = currentAnalysis.copy(status = "analyzing")
             _progressMessages.value = listOf("Continuing analysis…")
+            hasReceivedTerminal = false
 
+            activeTracker.start(sessionId, "Continuing analysis…")
             workflowManager.notifyAiAnalysisStarted()
             streamJob = viewModelScope.launch {
                 try {
@@ -322,7 +587,7 @@ class LeroyViewModel @Inject constructor(
                     leroyRepository.startLeroy(sessionId, request).collect { rawJson ->
                         handleSseEvent(rawJson)
                     }
-                    markStreamComplete()
+                    onStreamEnded()
                 } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -333,18 +598,37 @@ class LeroyViewModel @Inject constructor(
                         lastAnalysis = currentAnalysis.takeIf { it.currentAssessment.summary.isNotBlank() },
                         conversationLog = conversationLog.toList(),
                     )
+                    activeTracker.finish()
                 } finally {
-                    workflowManager.notifyAiAnalysisComplete()
+                    if (hasReceivedTerminal) {
+                        workflowManager.notifyAiAnalysisComplete()
+                    }
                 }
             }
         }
+    }
+
+    private fun hasActiveOrPausedRun(): Boolean {
+        val state = _uiState.value as? LeroyUiState.Workspace ?: return false
+        return !hasReceivedTerminal || state.pendingQuestion != null
     }
 
     fun cancelLeroy() {
         val lid = leroyId
         streamJob?.cancel()
         streamJob = null
+        leroyId = null
+        hasReceivedTerminal = false
+        activeTracker.finish()
+        stateCache.clear(sessionId)
         workflowManager.notifyAiAnalysisComplete()
+
+        _uiState.value = LeroyUiState.Error(
+            message = "Analysis cancelled.",
+            lastAnalysis = currentAnalysis.takeIf { it.currentAssessment.summary.isNotBlank() },
+            conversationLog = conversationLog.toList(),
+        )
+
         if (lid != null) {
             viewModelScope.launch(NonCancellable) {
                 runCatching { leroyRepository.cancelLeroy(sessionId, lid) }
@@ -398,12 +682,25 @@ class LeroyViewModel @Inject constructor(
                     if (parsed.userVisibleMessage.isNotBlank()) {
                         addConversation(ConversationIcon.INFO, parsed.userVisibleMessage)
                     }
-                    val pendingQ = if (parsed.status == "question-for-tech") {
-                        parsed.questionsForTechnician.firstOrNull()?.let { q ->
-                            LeroyEvent.Question(q.question, LeroyResponseType.FREE_TEXT, null)
+                    if (parsed.status == "question-for-tech") {
+                        val q = parsed.questionsForTechnician.firstOrNull()
+                        if (q != null) {
+                            if (skipAllQuestions) {
+                                // Auto-reply so the agent concludes without bothering the user
+                                Timber.tag("Leroy").d("Auto-skipping follow-up question (skipAll=true)")
+                                addConversation(ConversationIcon.INFO, "Auto-skip: ${q.question}")
+                                emitWorkspace(pendingQuestion = null)
+                                submitReply("skip — no additional information available. Please conclude now.", "technician_answer")
+                            } else {
+                                activeTracker.setNeedsInput()
+                                emitWorkspace(pendingQuestion = LeroyEvent.Question(q.question, LeroyResponseType.FREE_TEXT, null))
+                            }
+                        } else {
+                            emitWorkspace()
                         }
-                    } else null
-                    emitWorkspace(pendingQuestion = pendingQ)
+                    } else {
+                        emitWorkspace()
+                    }
                 }
                 "question" -> {
                     val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -422,7 +719,14 @@ class LeroyViewModel @Inject constructor(
                         prompt.startsWith("Awaiting run_guided_test")
                     ) {
                         handleToolRequestEvent(prompt)
+                    } else if (skipAllQuestions) {
+                        // Auto-reply without surfacing to user
+                        Timber.tag("Leroy").d("Auto-skipping question event (skipAll=true): $prompt")
+                        addConversation(ConversationIcon.INFO, "Auto-skip: $prompt")
+                        emitWorkspace(pendingQuestion = null)
+                        submitReply("skip — please conclude with available data.", "technician_answer")
                     } else {
+                        activeTracker.setNeedsInput()
                         emitWorkspace(pendingQuestion = question)
                     }
                 }
@@ -442,7 +746,10 @@ class LeroyViewModel @Inject constructor(
                                 confidence = "high",
                             ),
                         )
+                    } else {
+                        currentAnalysis = currentAnalysis.copy(status = "complete")
                     }
+                    hasReceivedTerminal = true
                     emitWorkspace(isStreaming = false)
                 }
                 "recommendation" -> {
@@ -453,6 +760,8 @@ class LeroyViewModel @Inject constructor(
                 "error" -> {
                     val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown error"
                     addConversation(ConversationIcon.ERROR, msg, isError = true)
+                    hasReceivedTerminal = true
+                    activeTracker.finish()
                     _uiState.value = LeroyUiState.Error(
                         message = msg,
                         lastAnalysis = currentAnalysis.takeIf { it.currentAssessment.summary.isNotBlank() },
@@ -560,6 +869,7 @@ class LeroyViewModel @Inject constructor(
         _progressMessages.update { prev ->
             (prev + phrase).takeLast(10)
         }
+        activeTracker.updateMessage(phrase)
     }
 
     private fun emitWorkspace(
@@ -572,11 +882,102 @@ class LeroyViewModel @Inject constructor(
             pendingQuestion = pendingQuestion,
             isStreaming = isStreaming,
         )
+        saveToCache()
     }
 
-    private fun markStreamComplete() {
-        val current = _uiState.value
-        if (current is LeroyUiState.Workspace) {
+    /**
+     * Called when the SSE stream terminates naturally. The Python backend closes the
+     * stream both on full completion and on every interrupt boundary (ask_technician),
+     * so we branch on whether we actually saw a terminal event (final_answer/error):
+     *
+     * - Terminal seen → this is a real completion: finalize UI and clear the banner.
+     * - No terminal → backend paused mid-flight waiting on user input. Keep the banner
+     *   alive (needsInput if we have a pending question, otherwise working) so the
+     *   technician can see it from other screens, like a call-in-progress indicator.
+     */
+    /**
+     * Pushes the completed analysis to the linked repair order as persistent
+     * DiagnosticFinding rows (source = ai_leroy). This is what makes the
+     * estimate / invoice / inspection editors able to prefill — those screens
+     * read `RepairOrderDetail.findings` and `aiConclusion` from the server, and
+     * without this call those fields stay empty even after Leroy finishes.
+     *
+     * No-ops if:
+     *  - there's no linked RO (session isn't attached to shop flow)
+     *  - we've already pushed for this same leroyId (avoids dupes on reconnect)
+     *  - the analysis has no meaningful content yet
+     */
+    private fun pushAiFindingsToRepairOrder() {
+        val roId = _repairOrderId.value ?: return
+        val lid = leroyId ?: return
+        if (findingsPushedForLeroyId == lid) return
+
+        val causes = currentAnalysis.likelyCauses.mapNotNull { cause ->
+            val title = cause.label.trim()
+            if (title.isBlank()) return@mapNotNull null
+            AiCause(
+                title = title,
+                description = cause.explanation.ifBlank { null },
+                severity = severityForAnalysis(),
+                category = null,
+                confidence = cause.confidence.takeIf { it > 0.0 },
+            )
+        }
+
+        val recommendations = currentAnalysis.recommendedNextChecks
+            .mapNotNull { it.action.trim().ifBlank { null } }
+            .take(12)
+
+        val signals = currentAnalysis.observedSignals
+            .mapNotNull {
+                val lbl = it.label.trim()
+                if (lbl.isBlank()) null
+                else if (it.value.isNullOrBlank()) lbl else "$lbl: ${it.value}"
+            }
+            .take(20)
+
+        if (causes.isEmpty() && recommendations.isEmpty() && signals.isEmpty()) {
+            Timber.tag("Leroy").d("Skipping findings push — no analysis content for roId=$roId")
+            return
+        }
+
+        findingsPushedForLeroyId = lid
+        Timber.tag("Leroy").i(
+            "Pushing ${causes.size} causes / ${recommendations.size} recs to RO #$roId (leroyId=$lid)",
+        )
+        viewModelScope.launch {
+            shopRepository.importAiFindings(
+                roId,
+                ImportAiFindingsRequest(
+                    causes = causes,
+                    recommendations = recommendations,
+                    signals = signals,
+                    sessionId = sessionId.takeIf { it > 0 },
+                ),
+            ).onSuccess { resp ->
+                Timber.tag("Leroy").i("Imported ${resp.created} findings to RO #$roId")
+                loadRoDetail(roId)
+            }.onFailure { err ->
+                findingsPushedForLeroyId = null
+                Timber.tag("Leroy").w("Failed to push findings: ${err.message}")
+            }
+        }
+    }
+
+    private fun severityForAnalysis(): String {
+        if (currentAnalysis.safetyRisk) return FindingSeverity.SAFETY
+        return when (currentAnalysis.urgency?.lowercase()) {
+            "immediate", "within_48_hours" -> FindingSeverity.URGENT
+            "within_month" -> FindingSeverity.MONITOR
+            "informational" -> FindingSeverity.OK
+            else -> FindingSeverity.MONITOR
+        }
+    }
+
+    private fun onStreamEnded() {
+        val current = _uiState.value as? LeroyUiState.Workspace ?: return
+
+        if (hasReceivedTerminal) {
             if (currentAnalysis.status != "complete") {
                 currentAnalysis = currentAnalysis.copy(status = "complete")
             }
@@ -584,18 +985,43 @@ class LeroyViewModel @Inject constructor(
                 analysis = currentAnalysis,
                 isStreaming = false,
             )
+            activeTracker.finish()
+            // NOTE: Intentionally do NOT clear stateCache here. Downstream shop
+            // screens (estimate / invoice / inspection editors) read the cached
+            // structured analysis (likelyCauses, recommendedNextChecks) to
+            // pre-fill their forms. Clearing on completion would leave those
+            // forms empty. The cache is keyed by sessionId and is always
+            // overwritten when a new Leroy run starts, so stale data can't
+            // leak into a fresh session.
+            saveToCache()
+            pushAiFindingsToRepairOrder()
             viewModelScope.launch {
                 repository.syncSessions()
-                // Refresh Leroy history to backfill token usage data
                 when (val result = leroyRepository.fetchLeroyHistory(sessionId)) {
                     is FtdResult.Success -> _priorSessions.value = result.data
                     else -> {}
                 }
             }
+        } else {
+            // Stream closed for a pause — keep analysis "in progress" in UI state and
+            // keep the global tracker alive so the banner persists on other screens.
+            _uiState.value = current.copy(
+                analysis = currentAnalysis,
+                isStreaming = false,
+            )
+            if (current.pendingQuestion != null) {
+                activeTracker.setNeedsInput()
+            } else {
+                activeTracker.updateMessage("Leroy paused — tap to continue")
+            }
+            Timber.tag("Leroy").d("Stream ended at pause (no terminal event) — awaiting reply")
         }
     }
 
     private fun persistLeroyRunId(runId: String) {
+        // Mirror to the app-scoped tracker immediately so the banner (and any return
+        // visit) can reconnect to the running agent instead of starting a new one.
+        activeTracker.setLeroyId(runId)
         viewModelScope.launch {
             try {
                 repository.updateLeroyRunId(sessionId, runId)
@@ -830,8 +1256,78 @@ class LeroyViewModel @Inject constructor(
         _authorizeState.value = AuthorizeState.Idle
     }
 
+    // ── State cache for navigation persistence ────────────────────────────
+
+    private fun saveToCache() {
+        val lid = leroyId ?: return
+        val ws = _uiState.value as? LeroyUiState.Workspace ?: return
+        stateCache.save(
+            LeroyStateCache.CachedLeroyState(
+                sessionId = sessionId,
+                leroyId = lid,
+                analysis = currentAnalysis,
+                conversationLog = conversationLog.map { entry ->
+                    LeroyStateCache.ConversationSnapshot(
+                        iconName = entry.icon.name,
+                        text = entry.text,
+                        isError = entry.isError,
+                        isInternal = entry.isInternal,
+                    )
+                },
+                progressMessages = _progressMessages.value,
+                thinkingStream = _thinkingStream.value,
+                rawThinkingBuffer = _rawThinkingBuffer.toString(),
+                pendingQuestion = ws.pendingQuestion,
+                isStreaming = ws.isStreaming,
+                hasReceivedTerminal = hasReceivedTerminal,
+                skipAllQuestions = skipAllQuestions,
+                priorSessions = _priorSessions.value,
+            ),
+        )
+    }
+
+    private fun restoreFromCache(): Boolean {
+        val cached = stateCache.restore(sessionId) ?: return false
+        Timber.tag("Leroy").d("Restoring cached state for session=$sessionId leroyId=${cached.leroyId}")
+
+        leroyId = cached.leroyId
+        currentAnalysis = cached.analysis
+        hasReceivedTerminal = cached.hasReceivedTerminal
+        skipAllQuestions = cached.skipAllQuestions
+        _priorSessions.value = cached.priorSessions
+
+        conversationLog.clear()
+        conversationLog.addAll(cached.conversationLog.map { snap ->
+            ConversationEntry(
+                icon = ConversationIcon.valueOf(snap.iconName),
+                text = snap.text,
+                isError = snap.isError,
+                isInternal = snap.isInternal,
+            )
+        })
+
+        _progressMessages.value = cached.progressMessages
+        _rawThinkingBuffer.clear()
+        _rawThinkingBuffer.append(cached.rawThinkingBuffer)
+        _thinkingStream.value = cached.thinkingStream
+
+        _uiState.value = LeroyUiState.Workspace(
+            analysis = cached.analysis,
+            conversationLog = conversationLog.toList(),
+            pendingQuestion = cached.pendingQuestion,
+            isStreaming = cached.isStreaming,
+        )
+        return true
+    }
+
     override fun onCleared() {
-        cancelLeroy()
+        // Snapshot the full analysis state so the technician sees exactly what
+        // they left when they navigate back via the persistent banner.
+        saveToCache()
+
+        streamJob?.cancel()
+        streamJob = null
+        workflowManager.notifyAiAnalysisComplete()
         super.onCleared()
     }
 }

@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fullthrottlediag.app.core.model.StructuredDiagnosis
+import com.fullthrottlediag.app.ui.components.LeroyIcon
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
@@ -76,12 +76,7 @@ fun AiSummaryPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = FtdOrange,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    LeroyIcon(size = 16.dp, tint = FtdOrange)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "AI DIAGNOSTIC SUMMARY",

@@ -1,5 +1,10 @@
 package com.fullthrottlediag.app.feature.shop
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,9 +28,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
@@ -33,31 +45,50 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Search
+import coil.compose.AsyncImage
+import com.fullthrottlediag.app.core.model.AiConclusion
 import com.fullthrottlediag.app.core.model.Customer
 import com.fullthrottlediag.app.core.model.DiagnosticFinding
 import com.fullthrottlediag.app.core.model.FindingSeverity
 import com.fullthrottlediag.app.core.model.LinkedSessionSummary
 import com.fullthrottlediag.app.core.model.RepairOrder
 import com.fullthrottlediag.app.core.model.RepairOrderEvent
+import com.fullthrottlediag.app.core.model.RepairOrderMedia
 import com.fullthrottlediag.app.core.model.RepairOrderStatus
 import com.fullthrottlediag.app.core.model.Vehicle
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
@@ -71,6 +102,7 @@ import com.fullthrottlediag.app.ui.theme.FtdGray700
 import com.fullthrottlediag.app.ui.theme.FtdGray950
 import com.fullthrottlediag.app.ui.theme.FtdSuccess
 import com.fullthrottlediag.app.ui.theme.FtdWarning
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,14 +113,94 @@ fun RepairOrderDetailScreen(
     onStartInspection: (Int) -> Unit = {},
     onCreateEstimate: (Int) -> Unit = {},
     onCreateInvoice: (Int) -> Unit = {},
+    onSchedule: (Int) -> Unit = {},
     viewModel: RepairOrderDetailViewModel = hiltViewModel(),
 ) {
     TrackScreen("repair_order_detail")
     LaunchedEffect(repairOrderId) { viewModel.load(repairOrderId) }
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var photoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var viewerMedia by remember { mutableStateOf<RepairOrderMedia?>(null) }
+    var editCaptionMedia by remember { mutableStateOf<RepairOrderMedia?>(null) }
+    var pendingDataBase64 by remember { mutableStateOf<String?>(null) }
+    var showCaptionDialogForNew by remember { mutableStateOf(false) }
+
+    fun encodeUriToBase64(uri: android.net.Uri): String? {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        if (success) {
+            val uri = photoUri
+            if (uri != null) {
+                encodeUriToBase64(uri)?.let { b64 ->
+                    pendingDataBase64 = b64
+                    showCaptionDialogForNew = true
+                }
+            }
+        }
+        photoUri = null
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val file = File(context.cacheDir, "ro_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            photoUri = uri
+            takePictureLauncher.launch(uri)
+        }
+    }
+
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            encodeUriToBase64(uri)?.let { b64 ->
+                pendingDataBase64 = b64
+                showCaptionDialogForNew = true
+            }
+        }
+    }
+
+    fun launchCamera() {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val file = File(context.cacheDir, "ro_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        photoUri = uri
+        takePictureLauncher.launch(uri)
+    }
+
+    fun launchGallery() {
+        pickPhotoLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
+    val loadedState = state as? RepairOrderDetailUiState.Loaded
+    LaunchedEffect(loadedState?.photoError) {
+        val msg = loadedState?.photoError
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.dismissPhotoError()
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
+        snackbarHost = { SnackbarHost(snackbarHostState) { data -> Snackbar(snackbarData = data, containerColor = FtdError, contentColor = FtdGray100) } },
         topBar = {
             TopAppBar(
                 title = {
@@ -127,18 +239,70 @@ fun RepairOrderDetailScreen(
                         sessions = s.detail.sessions,
                         findings = s.detail.findings,
                         events = s.detail.events,
+                        aiConclusion = s.detail.aiConclusion,
                         onStatusChange = { viewModel.changeStatus(it) },
                         onOpenSession = onOpenSession,
                         onStartInspection = { onStartInspection(repairOrderId) },
                         onCreateEstimate = { onCreateEstimate(repairOrderId) },
                         onCreateInvoice = { onCreateInvoice(repairOrderId) },
+                        onSchedule = { onSchedule(repairOrderId) },
                         onNotifyCustomer = { viewModel.notifyCustomer(it) },
                         notificationHistory = s.detail.notificationHistory,
                         deferredWork = s.detail.deferredWork,
+                        media = s.detail.media,
+                        isUploadingPhoto = s.isUploadingPhoto,
+                        onTakePhoto = { launchCamera() },
+                        onPickPhoto = { launchGallery() },
+                        onOpenMedia = { viewerMedia = it },
                     )
                 }
             }
         }
+    }
+
+    viewerMedia?.let { media ->
+        PhotoViewerDialog(
+            media = media,
+            onDismiss = { viewerMedia = null },
+            onEditCaption = {
+                editCaptionMedia = media
+                viewerMedia = null
+            },
+            onDelete = {
+                viewModel.deletePhoto(media.id)
+                viewerMedia = null
+            },
+        )
+    }
+
+    editCaptionMedia?.let { media ->
+        CaptionDialog(
+            initialCaption = media.caption ?: "",
+            title = "Edit caption",
+            onDismiss = { editCaptionMedia = null },
+            onConfirm = { caption ->
+                viewModel.updatePhotoCaption(media.id, caption.ifBlank { null })
+                editCaptionMedia = null
+            },
+        )
+    }
+
+    if (showCaptionDialogForNew) {
+        CaptionDialog(
+            initialCaption = "",
+            title = "Add caption (optional)",
+            confirmLabel = "Save photo",
+            onDismiss = {
+                showCaptionDialogForNew = false
+                pendingDataBase64 = null
+            },
+            onConfirm = { caption ->
+                val b64 = pendingDataBase64
+                if (b64 != null) viewModel.addPhoto(b64, caption.ifBlank { null })
+                pendingDataBase64 = null
+                showCaptionDialogForNew = false
+            },
+        )
     }
 }
 
@@ -150,24 +314,45 @@ private fun DetailContent(
     sessions: List<LinkedSessionSummary>,
     findings: List<DiagnosticFinding>,
     events: List<RepairOrderEvent>,
+    aiConclusion: AiConclusion?,
     onStatusChange: (String) -> Unit,
     onOpenSession: (Int) -> Unit,
     onStartInspection: () -> Unit,
     onCreateEstimate: () -> Unit,
     onCreateInvoice: () -> Unit,
+    onSchedule: () -> Unit,
     onNotifyCustomer: (String) -> Unit,
     notificationHistory: List<com.fullthrottlediag.app.core.model.NotificationLogEntry>,
     deferredWork: List<com.fullthrottlediag.app.core.model.DeferredWork>,
+    media: List<RepairOrderMedia>,
+    isUploadingPhoto: Boolean,
+    onTakePhoto: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onOpenMedia: (RepairOrderMedia) -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { HeaderCard(ro = ro, vehicle = vehicle, customer = customer) }
+
+        if (aiConclusion != null && aiConclusion.summary.isNotBlank()) {
+            item { AiDiagnosisBanner(aiConclusion) }
+        }
+
         item { StatusChipsRow(currentStatus = ro.status, onStatusChange = onStatusChange) }
 
-        // Action buttons row
-        item { ActionsRow(onStartInspection, onCreateEstimate, onCreateInvoice, onNotifyCustomer) }
+        item { ActionsRow(ro.status, onStartInspection, onCreateEstimate, onCreateInvoice, onSchedule, onNotifyCustomer) }
+
+        item {
+            PhotosSection(
+                media = media,
+                isUploading = isUploadingPhoto,
+                onTakePhoto = onTakePhoto,
+                onPickPhoto = onPickPhoto,
+                onOpenMedia = onOpenMedia,
+            )
+        }
 
         if (sessions.isNotEmpty()) {
             item {
@@ -205,12 +390,118 @@ private fun DetailContent(
 }
 
 @Composable
+private fun AiDiagnosisBanner(ai: AiConclusion) {
+    val borderColor = when {
+        ai.safetyRisk -> FtdError
+        ai.urgency == "immediate" || ai.urgency == "within_48_hours" -> FtdWarning
+        else -> FtdCyan
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (ai.safetyRisk) Icons.Default.Warning else Icons.Default.Build,
+                    contentDescription = null,
+                    tint = borderColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "AI Diagnosis",
+                    color = borderColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                val confPct = (ai.confidence * 100).toInt()
+                if (confPct > 0) {
+                    Box(
+                        modifier = Modifier
+                            .background(borderColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text("${confPct}%", color = borderColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            val displayText = ai.customerSummary ?: ai.summary
+            Text(displayText, color = FtdGray100, fontSize = 14.sp, lineHeight = 20.sp)
+
+            val badges = mutableListOf<Pair<String, Color>>()
+            ai.urgency?.let { u ->
+                val label = u.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                val color = when (u) {
+                    "immediate" -> FtdError
+                    "within_48_hours" -> FtdWarning
+                    else -> FtdCyan
+                }
+                badges.add(label to color)
+            }
+            ai.driveability?.let { d ->
+                val label = d.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                val color = if (d == "do_not_drive") FtdError else FtdWarning
+                badges.add(label to color)
+            }
+            if (ai.safetyRisk) {
+                badges.add("Safety Risk" to FtdError)
+            }
+
+            if (badges.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    badges.forEach { (label, color) ->
+                        Box(
+                            modifier = Modifier
+                                .background(color.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(label, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            ai.consequenceIfIgnored?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "If ignored: $it",
+                    color = FtdWarning.copy(alpha = 0.9f),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+
+            ai.safetyNotes?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, color = FtdError.copy(alpha = 0.9f), fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActionsRow(
+    roStatus: String,
     onStartInspection: () -> Unit,
     onCreateEstimate: () -> Unit,
     onCreateInvoice: () -> Unit,
+    onSchedule: () -> Unit,
     onNotifyCustomer: (String) -> Unit,
 ) {
+    // Schedule only makes sense after diagnosis is done — otherwise the
+    // technician has nothing concrete to schedule for. Gate the chip behind
+    // the diagnosis-complete statuses so we don't offer scheduling for an
+    // RO that still has open scan/review work.
+    val scheduleEnabled = roStatus in SCHEDULE_ELIGIBLE_STATUSES
+
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             AssistChip(
@@ -239,6 +530,17 @@ private fun ActionsRow(
                 border = BorderStroke(1.dp, FtdCyan.copy(alpha = 0.3f)),
             )
         }
+        if (scheduleEnabled) {
+            item {
+                AssistChip(
+                    onClick = onSchedule,
+                    label = { Text("Schedule", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = FtdCardBg, labelColor = FtdCyan, leadingIconContentColor = FtdCyan),
+                    border = BorderStroke(1.dp, FtdCyan.copy(alpha = 0.3f)),
+                )
+            }
+        }
         item {
             AssistChip(
                 onClick = { onNotifyCustomer("status_update") },
@@ -250,6 +552,17 @@ private fun ActionsRow(
         }
     }
 }
+
+// Statuses where the diagnosis has been done and scheduling follow-up work
+// (or a re-check appointment) actually makes sense.
+private val SCHEDULE_ELIGIBLE_STATUSES = setOf(
+    RepairOrderStatus.WAITING_APPROVAL,
+    RepairOrderStatus.APPROVED,
+    RepairOrderStatus.IN_REPAIR,
+    RepairOrderStatus.QC_VERIFICATION,
+    RepairOrderStatus.READY_PICKUP,
+    RepairOrderStatus.CLOSED,
+)
 
 @Composable
 private fun DeferredWorkRow(deferred: com.fullthrottlediag.app.core.model.DeferredWork) {
@@ -471,6 +784,8 @@ private fun EventRow(event: RepairOrderEvent) {
                 "tech_assigned" -> "Tech assigned"
                 "advisor_assigned" -> "Advisor assigned"
                 "bay_assigned" -> "Bay assigned"
+                "media_added" -> "Photo added"
+                "media_deleted" -> "Photo deleted"
                 else -> event.eventType.replace('_', ' ')
             }
             Text(label, color = FtdGray100, fontSize = 12.sp)
@@ -479,4 +794,213 @@ private fun EventRow(event: RepairOrderEvent) {
             }
         }
     }
+}
+
+@Composable
+private fun PhotosSection(
+    media: List<RepairOrderMedia>,
+    isUploading: Boolean,
+    onTakePhoto: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onOpenMedia: (RepairOrderMedia) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, FtdBorder),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (media.isEmpty()) "Photos" else "Photos (${media.size})",
+                    color = FtdGray100,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isUploading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = FtdCyan,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                IconButton(onClick = onPickPhoto, modifier = Modifier.size(36.dp), enabled = !isUploading) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Pick from gallery", tint = FtdCyan, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = onTakePhoto, modifier = Modifier.size(36.dp), enabled = !isUploading) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = "Take photo", tint = FtdCyan, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            if (media.isEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Document the vehicle — damage, VIN plate, odometer, wear items.",
+                    color = FtdGray400,
+                    fontSize = 12.sp,
+                )
+            } else {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(media, key = { it.id }) { m ->
+                        ThumbnailCard(media = m, onClick = { onOpenMedia(m) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThumbnailCard(media: RepairOrderMedia, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(96.dp)
+            .background(FtdGray700.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val source = media.thumbnailUrl ?: media.url ?: media.storageKey
+        AsyncImage(
+            model = source,
+            contentDescription = media.caption ?: "Repair order photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+        )
+        if (!media.caption.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    media.caption,
+                    color = FtdGray100,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoViewerDialog(
+    media: RepairOrderMedia,
+    onDismiss: () -> Unit,
+    onEditCaption: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(FtdGray950, RoundedCornerShape(12.dp))
+                .padding(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Photo",
+                    color = FtdGray100,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onEditCaption) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit caption", tint = FtdCyan)
+                }
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = FtdError)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = FtdGray100)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            val source = media.url ?: media.storageKey
+            AsyncImage(
+                model = source,
+                contentDescription = media.caption ?: "Repair order photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                    .background(Color.Black, RoundedCornerShape(8.dp)),
+            )
+            media.caption?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = FtdGray100, fontSize = 13.sp)
+            }
+            media.createdAt?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, color = FtdGray400, fontSize = 11.sp)
+            }
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = FtdCardBg,
+            title = { Text("Delete photo?", color = FtdGray100) },
+            text = { Text("This cannot be undone.", color = FtdGray400) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("Delete", color = FtdError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = FtdGray400) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CaptionDialog(
+    initialCaption: String,
+    title: String,
+    confirmLabel: String = "Save",
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var caption by remember { mutableStateOf(initialCaption) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FtdCardBg,
+        title = { Text(title, color = FtdGray100) },
+        text = {
+            OutlinedTextField(
+                value = caption,
+                onValueChange = { caption = it },
+                label = { Text("Caption") },
+                singleLine = false,
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedBorderColor = FtdBorder,
+                    focusedBorderColor = FtdCyan,
+                    unfocusedTextColor = FtdGray100,
+                    focusedTextColor = FtdGray100,
+                    cursorColor = FtdCyan,
+                    unfocusedLabelColor = FtdGray400,
+                    focusedLabelColor = FtdCyan,
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(caption.trim()) }) {
+                Text(confirmLabel, color = FtdCyan)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = FtdGray400) }
+        },
+    )
 }

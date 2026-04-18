@@ -8,11 +8,13 @@ import com.fullthrottlediag.app.core.diagnostics.VehicleContextBuilder
 import com.fullthrottlediag.app.core.model.LeroyAnalysisState
 import com.fullthrottlediag.app.core.model.LeroyDtcItem
 import com.fullthrottlediag.app.core.model.LeroyEvent
+import com.fullthrottlediag.app.core.model.LeroyMessageItem
 import com.fullthrottlediag.app.core.model.LeroyQuestionOption
 import com.fullthrottlediag.app.core.model.LeroyResponseType
 import com.fullthrottlediag.app.core.model.LeroyStartRequest
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.LeroyStreamRepository
+import com.fullthrottlediag.app.core.util.FtdResult
 import com.fullthrottlediag.app.core.voice.VoiceCallManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -60,19 +62,68 @@ class LeroyChatViewModel @Inject constructor(
 
     val sessionId: Int? = savedStateHandle.get<Int>("sessionId")?.takeIf { it != -1 }
 
+    /**
+     * Optional Leroy run id. When navigating into the chat from the Leroy Hub
+     * "resume a past chat" card, this will be non-null and the VM will
+     * hydrate [messages] with the persisted history so the user can keep
+     * talking from where they left off.
+     */
+    private val initialLeroyId: String? = savedStateHandle.get<String>("leroyId")?.takeIf { it.isNotBlank() }
+
     private val _uiState = MutableStateFlow<ChatUiState>(ChatUiState.Idle)
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private val _thinkingText = MutableStateFlow("")
     val thinkingText: StateFlow<String> = _thinkingText.asStateFlow()
 
-    private var leroyId: String? = null
+    private var leroyId: String? = initialLeroyId
     private var streamJob: Job? = null
     private val messages = mutableListOf<ChatMessage>()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     init {
         emitState()
+        if (initialLeroyId != null) {
+            loadPriorMessages(initialLeroyId)
+        }
+    }
+
+    /**
+     * Hydrate UI with persisted messages for a past Leroy chat so the tech can
+     * pick up where they left off. We don't re-open an SSE stream — resumption
+     * is purely read-only until the user sends a new message, at which point
+     * [sendMessage] will POST a reply to the existing run via `replyToLeroy`
+     * (or fall back to starting a new stream if the run has already ended).
+     */
+    private fun loadPriorMessages(id: String) {
+        viewModelScope.launch {
+            when (val result = leroyRepository.fetchLeroyHubMessages(id)) {
+                is FtdResult.Success -> {
+                    val loaded = result.data.messages.mapNotNull(::mapToChat)
+                    if (loaded.isNotEmpty()) {
+                        messages.clear()
+                        messages.addAll(loaded)
+                    }
+                    // If the run already produced a conclusion and we somehow
+                    // don't have it in the message log, drop it in as the tail.
+                    val conclusion = result.data.conclusion
+                    if (!conclusion.isNullOrBlank() && messages.none { it.text == conclusion }) {
+                        messages.add(ChatMessage(role = "leroy", text = conclusion))
+                    }
+                    emitState()
+                }
+                is FtdResult.Error -> {
+                    Timber.tag("LeroyChat").w("Resume failed: ${result.message}")
+                }
+                FtdResult.Loading -> { /* unreachable for a suspend call */ }
+            }
+        }
+    }
+
+    private fun mapToChat(m: LeroyMessageItem): ChatMessage? {
+        if (m.content.isBlank()) return null
+        val role = if (m.role == "user" || m.role == "technician") "user" else "leroy"
+        return ChatMessage(role = role, text = m.content)
     }
 
     fun sendMessage(text: String) {

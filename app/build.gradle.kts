@@ -132,6 +132,9 @@ dependencies {
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.barcode.scanning)
 
+    // Image loading (RO photos, inspection media) — handles http(s) URLs + data: URIs
+    implementation(libs.coil.compose)
+
     // ElevenLabs Conversational AI — voice agent (WebRTC-based, handles STT + TTS)
     implementation("io.elevenlabs:elevenlabs-android:0.7.2")
 

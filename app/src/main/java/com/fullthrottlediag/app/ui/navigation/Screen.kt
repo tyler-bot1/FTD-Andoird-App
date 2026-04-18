@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.People
@@ -38,10 +39,13 @@ sealed class Screen(val route: String) {
     data object Settings    : Screen("settings")
     data object Admin       : Screen("admin")
 
-    data object LeroyChat : Screen("leroy/chat?sessionId={sessionId}") {
+    data object LeroyChat : Screen("leroy/chat?sessionId={sessionId}&leroyId={leroyId}") {
         fun withSessionId(id: Int) = "leroy/chat?sessionId=$id"
         fun noSession() = "leroy/chat"
+        fun resume(leroyId: String) = "leroy/chat?leroyId=$leroyId"
     }
+    // ── Leroy Hub (chat + diagnosis history) ────────────────────────────────
+    data object LeroyHub : Screen("leroy/hub")
 
     // ── Shop product screens ────────────────────────────────────────────────
     data object WorkflowBoard : Screen("shop/board")
@@ -67,11 +71,18 @@ sealed class Screen(val route: String) {
         fun withId(id: Int) = "shop/customers/$id"
     }
     data object AppointmentCalendar : Screen("shop/appointments")
-    data object NewAppointment : Screen("shop/appointments/new?date={date}&customerId={customerId}") {
-        fun withParams(isoDate: String? = null, customerId: Int? = null): String {
+    data object NewAppointment : Screen("shop/appointments/new?date={date}&time={time}&customerId={customerId}&roId={roId}") {
+        fun withParams(
+            isoDate: String? = null,
+            isoTime: String? = null,
+            customerId: Int? = null,
+            roId: Int? = null,
+        ): String {
             val params = buildList {
                 isoDate?.let { add("date=$it") }
+                isoTime?.let { add("time=$it") }
                 customerId?.let { add("customerId=$it") }
+                roId?.let { add("roId=$it") }
             }
             val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
             return "shop/appointments/new$qs"
@@ -94,6 +105,7 @@ val bottomNavItems = listOf(
     BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
     BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"Codes"),
     BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
+    BottomNavItem(Screen.LeroyHub,  Icons.Filled.Forum,    "Leroy"),
     BottomNavItem(Screen.Settings,  Icons.Filled.Settings, "Settings"),
 )
 
@@ -115,6 +127,7 @@ fun bottomNavItemsFor(features: ShopFeatures): List<BottomNavItem> {
             BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
             BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
             BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
+            BottomNavItem(Screen.LeroyHub, Icons.Filled.Forum, "Leroy"),
             BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
         )
         shop -> listOf(
@@ -123,6 +136,7 @@ fun bottomNavItemsFor(features: ShopFeatures): List<BottomNavItem> {
             BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, "Schedule"),
             BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
             BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
+            BottomNavItem(Screen.LeroyHub, Icons.Filled.Forum, "Leroy"),
             BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
             BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
         )

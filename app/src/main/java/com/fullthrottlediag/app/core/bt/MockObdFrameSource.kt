@@ -1,5 +1,6 @@
 package com.fullthrottlediag.app.core.bt
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -7,16 +8,22 @@ import kotlin.math.sin
  * Generates realistic OBD frames for emulator testing.
  * The active [scenario] is swapped at runtime from the Admin screen.
  * Each scenario cycles independently so charts always have movement.
+ *
+ * Thread-safety: [nextFrame] and [reset] are safe under concurrent calls from
+ * multiple coroutines (e.g. the polling loop in
+ * [ObdBluetoothService.startMockPolling] and a concurrent
+ * [ObdBluetoothService.captureSensorSequence]) — `tick` is atomic so neither
+ * side loses or double-counts increments.
  */
 object MockObdFrameSource {
 
     @Volatile
     var scenario: MockVehicleScenario = MockVehicleScenario.HEALTHY_IDLE
 
-    private var tick = 0
+    private val tick = AtomicInteger(0)
 
     fun nextFrame(): ObdFrame {
-        val t = tick++
+        val t = tick.getAndIncrement()
         val elapsedSec = t * 0.8  // ~800ms per tick matches real poll rate
         return when (scenario) {
             MockVehicleScenario.HEALTHY_IDLE         -> healthyIdle(elapsedSec)
@@ -29,7 +36,7 @@ object MockObdFrameSource {
         }
     }
 
-    fun reset() { tick = 0 }
+    fun reset() { tick.set(0) }
 
     // ── Scenarios ──────────────────────────────────────────────────────────
 

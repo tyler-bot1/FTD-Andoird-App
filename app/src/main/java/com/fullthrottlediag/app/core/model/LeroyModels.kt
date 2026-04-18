@@ -141,6 +141,48 @@ data class LeroyHistoryResponse(
     val sessions: List<LeroySessionSummary> = emptyList(),
 )
 
+// ── Cross-session Leroy Hub history ──────────────────────────────────────
+//
+// Returned by GET /diagnostics/leroy/history. Unlike [LeroySessionSummary],
+// these rows include a [sessionId] (nullable — null for chat-only rows) and a
+// human-readable [vehicleSummary], so the Hub can render either a "Chats" or
+// "AI Diagnoses" card without a second round-trip.
+
+@Serializable
+data class LeroyHubItem(
+    @SerialName("leroy_id") val leroyId: String,
+    @SerialName("session_id") val sessionId: Int? = null,
+    val status: String,
+    @SerialName("path_taken") val pathTaken: String? = null,
+    @SerialName("conclusion_excerpt") val conclusionExcerpt: String? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("token_usage") val tokenUsage: Map<String, Double>? = null,
+    @SerialName("vehicle_summary") val vehicleSummary: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("completed_at") val completedAt: String? = null,
+)
+
+@Serializable
+data class LeroyHubHistoryResponse(
+    val items: List<LeroyHubItem> = emptyList(),
+    val page: Int = 1,
+    @SerialName("page_size") val pageSize: Int = 20,
+    @SerialName("has_more") val hasMore: Boolean = false,
+    val type: String = "all",
+)
+
+@Serializable
+data class LeroyHubMessagesResponse(
+    @SerialName("leroy_id") val leroyId: String,
+    @SerialName("session_id") val sessionId: Int? = null,
+    val status: String,
+    val conclusion: String? = null,
+    val messages: List<LeroyMessageItem> = emptyList(),
+    val page: Int = 1,
+    @SerialName("page_size") val pageSize: Int = 50,
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
 @Serializable
 data class LeroyMessageItem(
     val role: String,
@@ -152,6 +194,25 @@ data class LeroyMessageItem(
 @Serializable
 data class LeroyMessagesResponse(
     val messages: List<LeroyMessageItem> = emptyList(),
+)
+
+// ── Backend snapshot (GET /leroy/{id}) — used for reconnect decisions ────
+
+@Serializable
+data class LeroySnapshotResult(
+    val status: String,
+    @SerialName("leroy_id") val leroyId: String = "",
+    @SerialName("pending_question") val pendingQuestion: LeroySnapshotQuestion? = null,
+    @SerialName("path_taken") val pathTaken: String? = null,
+    @SerialName("step_count") val stepCount: Int = 0,
+    @SerialName("intermediate_findings") val intermediateFindings: List<String> = emptyList(),
+)
+
+@Serializable
+data class LeroySnapshotQuestion(
+    val prompt: String = "",
+    @SerialName("response_type") val responseType: String? = null,
+    val options: List<LeroyQuestionOption>? = null,
 )
 
 // ── Structured DTC for freeze frame support ─────────────────────────────
@@ -192,6 +253,13 @@ data class LeroyStartRequest(
     val customerConcern: String? = null,
     val continuationContext: String? = null,
     @SerialName("chat_mode") val chatMode: Boolean = false,
+    // When true the Python Leroy agent produces a RepairQuote (labor + part
+    // lines, tax, shop-supply fee) inside its StructuredConclusion. The Node
+    // backend persists that JSON into leroy_sessions.conclusion_json, and the
+    // shop service auto-fills Estimates / Invoices / Inspections from it via
+    // fetchLeroyConclusion(). Defaulting to true so every analysis is ready
+    // to prefill downstream shop docs without extra UI wiring.
+    @SerialName("generate_quote") val generateQuote: Boolean = true,
 )
 
 @Serializable

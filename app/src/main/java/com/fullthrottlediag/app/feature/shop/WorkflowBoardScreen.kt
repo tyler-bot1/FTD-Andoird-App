@@ -1,5 +1,9 @@
 package com.fullthrottlediag.app.feature.shop
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,11 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
@@ -33,19 +40,29 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.model.RepairOrderStatus
 import com.fullthrottlediag.app.core.model.RepairOrderSummary
@@ -59,6 +76,7 @@ import com.fullthrottlediag.app.ui.theme.FtdGray400
 import com.fullthrottlediag.app.ui.theme.FtdGray700
 import com.fullthrottlediag.app.ui.theme.FtdGray950
 import com.fullthrottlediag.app.ui.theme.FtdWarning
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,9 +87,79 @@ fun WorkflowBoardScreen(
 ) {
     TrackScreen("workflow_board")
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var pendingPhotoRoId by remember { mutableStateOf<Int?>(null) }
+    var photoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    fun encodeUriToBase64(uri: android.net.Uri): String? {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        if (success) {
+            val roId = pendingPhotoRoId
+            val uri = photoUri
+            if (roId != null && uri != null) {
+                encodeUriToBase64(uri)?.let { b64 ->
+                    viewModel.quickAddPhoto(roId, b64)
+                }
+            }
+        }
+        pendingPhotoRoId = null
+        photoUri = null
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val roId = pendingPhotoRoId
+            if (roId != null) {
+                val file = File(context.cacheDir, "ro_${roId}_${System.currentTimeMillis()}.jpg")
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                photoUri = uri
+                takePictureLauncher.launch(uri)
+            }
+        } else {
+            pendingPhotoRoId = null
+        }
+    }
+
+    fun launchCameraFor(roId: Int) {
+        pendingPhotoRoId = roId
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val file = File(context.cacheDir, "ro_${roId}_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        photoUri = uri
+        takePictureLauncher.launch(uri)
+    }
+
+    val loadedState = state as? WorkflowBoardUiState.Loaded
+    LaunchedEffect(loadedState?.photoMessage) {
+        val msg = loadedState?.photoMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.dismissPhotoMessage()
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(snackbarData = data, containerColor = FtdCardBg, contentColor = FtdGray100)
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -112,7 +200,9 @@ fun WorkflowBoardScreen(
                     BoardColumns(
                         columns = s.board.columns,
                         grouped = s.board.grouped,
+                        uploadingPhotoRoId = s.uploadingPhotoRoId,
                         onOpenRepairOrder = onOpenRepairOrder,
+                        onQuickPhoto = { roId -> launchCameraFor(roId) },
                     )
                 }
             }
@@ -124,7 +214,9 @@ fun WorkflowBoardScreen(
 private fun BoardColumns(
     columns: List<String>,
     grouped: Map<String, List<RepairOrderSummary>>,
+    uploadingPhotoRoId: Int?,
     onOpenRepairOrder: (Int) -> Unit,
+    onQuickPhoto: (Int) -> Unit,
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -136,7 +228,9 @@ private fun BoardColumns(
             BoardColumn(
                 columnKey = column,
                 orders = orders,
+                uploadingPhotoRoId = uploadingPhotoRoId,
                 onOpenRepairOrder = onOpenRepairOrder,
+                onQuickPhoto = onQuickPhoto,
             )
         }
     }
@@ -146,7 +240,9 @@ private fun BoardColumns(
 private fun BoardColumn(
     columnKey: String,
     orders: List<RepairOrderSummary>,
+    uploadingPhotoRoId: Int?,
     onOpenRepairOrder: (Int) -> Unit,
+    onQuickPhoto: (Int) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -171,14 +267,24 @@ private fun BoardColumn(
         Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(orders) { order ->
-                OrderCard(order = order, onClick = { onOpenRepairOrder(order.id) })
+                OrderCard(
+                    order = order,
+                    isUploadingPhoto = uploadingPhotoRoId == order.id,
+                    onClick = { onOpenRepairOrder(order.id) },
+                    onQuickPhoto = { onQuickPhoto(order.id) },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun OrderCard(order: RepairOrderSummary, onClick: () -> Unit) {
+private fun OrderCard(
+    order: RepairOrderSummary,
+    isUploadingPhoto: Boolean,
+    onClick: () -> Unit,
+    onQuickPhoto: () -> Unit,
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = FtdCardBg),
         border = BorderStroke(1.dp, FtdBorder),
@@ -203,7 +309,16 @@ private fun OrderCard(order: RepairOrderSummary, onClick: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (order.photoCount > 0) {
+                    PhotoCountBadge(count = order.photoCount)
+                    Spacer(Modifier.width(6.dp))
+                }
+                QuickPhotoButton(
+                    isUploading = isUploadingPhoto,
+                    onClick = onQuickPhoto,
+                )
                 order.bayNumber?.let {
+                    Spacer(Modifier.width(6.dp))
                     Text("Bay $it", color = FtdGray400, fontSize = 11.sp)
                 }
             }
@@ -245,6 +360,46 @@ private fun OrderCard(order: RepairOrderSummary, onClick: () -> Unit) {
                     Text(tech, color = FtdCyan, fontSize = 11.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PhotoCountBadge(count: Int) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .background(FtdCyan.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+    ) {
+        Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = FtdCyan, modifier = Modifier.size(11.dp))
+        Spacer(Modifier.width(3.dp))
+        Text("$count", color = FtdCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun QuickPhotoButton(isUploading: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .background(FtdGray700.copy(alpha = 0.6f), CircleShape)
+            .clickable(enabled = !isUploading, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isUploading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                color = FtdCyan,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                Icons.Default.CameraAlt,
+                contentDescription = "Quick photo",
+                tint = FtdCyan,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

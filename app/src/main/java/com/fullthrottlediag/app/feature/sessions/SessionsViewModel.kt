@@ -12,7 +12,6 @@ import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.repository.NhtsaVinRepository
 import com.fullthrottlediag.app.core.repository.VinDecodeResult
 import com.fullthrottlediag.app.core.util.FtdResult
-import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

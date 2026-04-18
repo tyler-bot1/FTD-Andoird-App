@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -89,6 +88,7 @@ import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
 import com.fullthrottlediag.app.ui.theme.FtdError
+import com.fullthrottlediag.app.ui.components.LeroyIcon
 import com.fullthrottlediag.app.ui.theme.FtdGray100
 import com.fullthrottlediag.app.ui.theme.FtdGray400
 import com.fullthrottlediag.app.ui.theme.FtdGray800
@@ -497,11 +497,7 @@ private fun LiveDataWorkflow(
             colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
             shape = RoundedCornerShape(12.dp),
         ) {
-            Icon(
-                Icons.Filled.AutoAwesome,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-            )
+            LeroyIcon(size = 20.dp, tint = FtdGray100)
             Spacer(Modifier.width(10.dp))
             Text(
                 "Analyze with Leroy",

@@ -20,10 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -36,6 +41,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -72,9 +79,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.fullthrottlediag.app.core.model.Customer
+import com.fullthrottlediag.app.core.model.RepairOrderSummary
 import com.fullthrottlediag.app.core.model.Vehicle
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
+import com.fullthrottlediag.app.feature.vinscan.VinScanScreen
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
 import com.fullthrottlediag.app.ui.theme.FtdCyan
@@ -83,17 +91,36 @@ import com.fullthrottlediag.app.ui.theme.FtdGray100
 import com.fullthrottlediag.app.ui.theme.FtdGray400
 import com.fullthrottlediag.app.ui.theme.FtdGray700
 import com.fullthrottlediag.app.ui.theme.FtdGray950
+import com.fullthrottlediag.app.ui.theme.FtdSuccess
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private val DURATION_OPTIONS = listOf(
+    15 to "15 min",
+    30 to "30 min",
+    45 to "45 min",
+    60 to "1 hour",
+    90 to "1.5 hours",
+    120 to "2 hours",
+    150 to "2.5 hours",
+    180 to "3 hours",
+    240 to "4 hours",
+    300 to "5 hours",
+    360 to "6 hours",
+    420 to "7 hours",
+    480 to "8 hours",
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewAppointmentScreen(
     initialDate: String?,
+    initialTime: String? = null,
     preselectedCustomerId: Int?,
+    preselectedRepairOrderId: Int? = null,
     onBack: () -> Unit,
     onCreated: (appointmentId: Int) -> Unit,
     viewModel: NewAppointmentViewModel = hiltViewModel(),
@@ -102,10 +129,14 @@ fun NewAppointmentScreen(
     val state by viewModel.state.collectAsState()
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showVinScan by remember { mutableStateOf(false) }
+    var showRoLinkDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialDate, preselectedCustomerId) {
+    LaunchedEffect(initialDate, initialTime, preselectedCustomerId, preselectedRepairOrderId) {
         viewModel.setInitialDate(initialDate)
+        viewModel.setInitialTime(initialTime)
         preselectedCustomerId?.takeIf { it > 0 }?.let { viewModel.preselectCustomer(it) }
+        preselectedRepairOrderId?.takeIf { it > 0 }?.let { viewModel.preloadFromRepairOrder(it) }
     }
 
     LaunchedEffect(state.createdAppointment) {
@@ -129,62 +160,247 @@ fun NewAppointmentScreen(
             )
         },
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item { DateTimeSection(state, onOpenDate = { showDatePicker = true }, onOpenTime = { showTimePicker = true }, onDurationChange = viewModel::setDuration) }
-            item { CustomerSection(state, viewModel) }
-            item { VehicleSection(state, viewModel) }
-            item { BayAndServiceSection(state, viewModel) }
-            item { NotesSection(state, viewModel) }
-            item { WaiterSection(state, viewModel) }
-
-            state.error?.let { err ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 item {
-                    Text(err, color = FtdError, fontSize = 13.sp)
+                    LinkRepairOrderBanner(
+                        linkedLabel = state.linkedRepairOrderLabel,
+                        onLinkClick = { showRoLinkDialog = true },
+                        onUnlink = viewModel::unlinkRepairOrder,
+                    )
                 }
+                item {
+                    DateTimeSection(
+                        state = state,
+                        onOpenDate = { showDatePicker = true },
+                        onOpenTime = { showTimePicker = true },
+                        onDurationChange = viewModel::setDuration,
+                    )
+                }
+                item { CustomerSection(state, viewModel) }
+                item {
+                    VehicleSection(
+                        state = state,
+                        viewModel = viewModel,
+                        onScanVin = { showVinScan = true },
+                    )
+                }
+                item { BayAndServiceSection(state, viewModel) }
+                item { NotesSection(state, viewModel) }
+                item { WaiterSection(state, viewModel) }
+
+                state.error?.let { err ->
+                    item {
+                        Text(err, color = FtdError, fontSize = 13.sp)
+                    }
+                }
+
+                item {
+                    Button(
+                        onClick = viewModel::submit,
+                        enabled = !state.isSubmitting,
+                        colors = ButtonDefaults.buttonColors(containerColor = FtdCyan, contentColor = FtdGray950),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.isSubmitting) "Booking…" else "Book appointment", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                item { Spacer(Modifier.height(32.dp)) }
             }
 
-            item {
-                Button(
-                    onClick = viewModel::submit,
-                    enabled = !state.isSubmitting,
-                    colors = ButtonDefaults.buttonColors(containerColor = FtdCyan, contentColor = FtdGray950),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (state.isSubmitting) "Booking…" else "Book appointment", fontWeight = FontWeight.SemiBold)
-                }
+            if (showDatePicker) {
+                DatePickerSheet(
+                    initial = state.date,
+                    onDismiss = { showDatePicker = false },
+                    onPick = { picked ->
+                        viewModel.setDate(picked)
+                        showDatePicker = false
+                    },
+                )
             }
-            item { Spacer(Modifier.height(32.dp)) }
+            if (showTimePicker) {
+                TimePickerSheet(
+                    initial = state.time,
+                    onDismiss = { showTimePicker = false },
+                    onPick = { picked ->
+                        viewModel.setTime(picked)
+                        showTimePicker = false
+                    },
+                )
+            }
+            if (showRoLinkDialog) {
+                LinkRepairOrderDialog(
+                    state = state,
+                    onQueryChanged = viewModel::onRoSearchQueryChanged,
+                    onSelect = { ro ->
+                        viewModel.linkRepairOrder(ro)
+                        showRoLinkDialog = false
+                    },
+                    onDismiss = { showRoLinkDialog = false },
+                )
+            }
         }
 
-        if (showDatePicker) {
-            DatePickerSheet(
-                initial = state.date,
-                onDismiss = { showDatePicker = false },
-                onPick = { picked ->
-                    viewModel.setDate(picked)
-                    showDatePicker = false
-                },
-            )
-        }
-        if (showTimePicker) {
-            TimePickerSheet(
-                initial = state.time,
-                onDismiss = { showTimePicker = false },
-                onPick = { picked ->
-                    viewModel.setTime(picked)
-                    showTimePicker = false
-                },
-            )
+        if (showVinScan) {
+            Box(Modifier.fillMaxSize()) {
+                VinScanScreen(
+                    onDismiss = { showVinScan = false },
+                    onApplyVin = { decoded ->
+                        viewModel.applyScannedVin(
+                            vin = decoded.vin,
+                            make = decoded.make,
+                            model = decoded.model,
+                            modelYear = decoded.modelYear,
+                        )
+                        showVinScan = false
+                    },
+                )
+            }
         }
     }
 }
+
+// ── Link Repair Order Banner ───────────────────────────────────────────────
+
+@Composable
+private fun LinkRepairOrderBanner(
+    linkedLabel: String?,
+    onLinkClick: () -> Unit,
+    onUnlink: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (linkedLabel != null) FtdSuccess.copy(alpha = 0.08f) else FtdCardBg,
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (linkedLabel != null) FtdSuccess.copy(alpha = 0.4f) else FtdCyan.copy(alpha = 0.3f),
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = if (linkedLabel == null) onLinkClick else ({}))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (linkedLabel != null) Icons.Default.Link else Icons.Default.Build,
+                contentDescription = null,
+                tint = if (linkedLabel != null) FtdSuccess else FtdCyan,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (linkedLabel != null) "Linked repair order" else "Link repair order",
+                    color = if (linkedLabel != null) FtdSuccess else FtdCyan,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+                if (linkedLabel != null) {
+                    Text(linkedLabel, color = FtdGray100, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Text("Autofill from an open RO", color = FtdGray400, fontSize = 12.sp)
+                }
+            }
+            if (linkedLabel != null) {
+                IconButton(onClick = onUnlink) {
+                    Icon(Icons.Default.LinkOff, "Unlink", tint = FtdGray400, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+// ── Link RO Dialog ─────────────────────────────────────────────────────────
+
+@Composable
+private fun LinkRepairOrderDialog(
+    state: NewAppointmentFormState,
+    onQueryChanged: (String) -> Unit,
+    onSelect: (RepairOrderSummary) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = FtdGray700),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Link Repair Order", color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, "Close", tint = FtdGray400)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = state.roSearchQuery,
+                    onValueChange = onQueryChanged,
+                    placeholder = { Text("Search by vehicle, customer, RO#…", color = FtdGray400, fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, null, tint = FtdCyan) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = fieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                if (state.roSearchLoading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = FtdCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Searching…", color = FtdGray400, fontSize = 12.sp)
+                    }
+                }
+                if (state.roSearchQuery.isBlank()) {
+                    Text(
+                        "Type a vehicle, customer name, or RO number to search open repair orders.",
+                        color = FtdGray400,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                state.roSearchResults.take(8).forEach { ro ->
+                    RoSearchRow(ro = ro, onClick = { onSelect(ro) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoSearchRow(ro: RepairOrderSummary, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.DirectionsCar, null, tint = FtdGray400, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text("RO #${ro.orderNumber} · ${ro.vehicleLabel}", color = FtdGray100, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(ro.customerLabel, color = FtdGray400, fontSize = 11.sp)
+            ro.customerConcern?.takeIf { it.isNotBlank() }?.let {
+                Text(it.take(60), color = FtdGray400, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.Default.Check, null, tint = FtdCyan.copy(alpha = 0f), modifier = Modifier.size(14.dp))
+    }
+}
+
+// ── Section card ───────────────────────────────────────────────────────────
 
 @Composable
 private fun SectionCard(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable () -> Unit) {
@@ -206,6 +422,8 @@ private fun SectionCard(title: String, icon: androidx.compose.ui.graphics.vector
     }
 }
 
+// ── Date/Time + Duration ───────────────────────────────────────────────────
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DateTimeSection(
@@ -214,6 +432,10 @@ private fun DateTimeSection(
     onOpenTime: () -> Unit,
     onDurationChange: (Int) -> Unit,
 ) {
+    var durationExpanded by remember { mutableStateOf(false) }
+    val selectedLabel = DURATION_OPTIONS.find { it.first == state.durationMinutes }?.second
+        ?: "${state.durationMinutes} min"
+
     SectionCard("When", Icons.Default.CalendarMonth) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PickerField(
@@ -234,22 +456,41 @@ private fun DateTimeSection(
         Spacer(Modifier.height(10.dp))
         Text("Duration", color = FtdGray400, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(30, 60, 90, 120, 180).forEach { minutes ->
-                FilterChip(
-                    selected = state.durationMinutes == minutes,
-                    onClick = { onDurationChange(minutes) },
-                    label = {
-                        Text(
-                            if (minutes < 60) "${minutes}m" else "${minutes / 60}h",
-                            fontSize = 12.sp,
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = FtdCyan,
-                        selectedLabelColor = FtdGray950,
-                    ),
-                )
+        Box {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = FtdGray700.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, FtdBorder),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { durationExpanded = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Schedule, null, tint = FtdCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(selectedLabel, color = FtdGray100, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.ArrowDropDown, null, tint = FtdGray400)
+                }
+            }
+            DropdownMenu(
+                expanded = durationExpanded,
+                onDismissRequest = { durationExpanded = false },
+            ) {
+                DURATION_OPTIONS.forEach { (minutes, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label, color = if (state.durationMinutes == minutes) FtdCyan else FtdGray100) },
+                        onClick = {
+                            onDurationChange(minutes)
+                            durationExpanded = false
+                        },
+                        trailingIcon = if (state.durationMinutes == minutes) ({
+                            Icon(Icons.Default.Check, null, tint = FtdCyan, modifier = Modifier.size(16.dp))
+                        }) else null,
+                    )
+                }
             }
         }
     }
@@ -283,6 +524,8 @@ private fun PickerField(
     }
 }
 
+// ── Customer ───────────────────────────────────────────────────────────────
+
 @Composable
 private fun CustomerSection(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
     SectionCard("Customer", Icons.Default.Person) {
@@ -301,69 +544,25 @@ private fun CustomerSection(state: NewAppointmentFormState, viewModel: NewAppoin
             }
         } else {
             OutlinedTextField(
-                value = state.customerSearchQuery,
-                onValueChange = viewModel::onCustomerQueryChanged,
-                placeholder = { Text("Search existing customer…", color = FtdGray400) },
-                leadingIcon = { Icon(Icons.Default.Search, null, tint = FtdCyan) },
+                value = state.inlineFirstName,
+                onValueChange = viewModel::setInlineFirstName,
+                placeholder = { Text("Customer name", color = FtdGray400) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = fieldColors(),
             )
-            if (state.customerSearchLoading) {
-                Row(modifier = Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = FtdCyan)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Searching…", color = FtdGray400, fontSize = 12.sp)
-                }
-            }
-            state.customerSearchResults.take(6).forEach { c ->
-                CustomerSearchRow(c, onClick = { viewModel.selectCustomer(c) })
-            }
-            if (state.customerSearchQuery.isNotBlank() && state.customerSearchResults.isEmpty() && !state.customerSearchLoading) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    Text("Or add new walk-in:", color = FtdGray400, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    InlineCustomerFields(state, viewModel)
-                }
-            }
         }
     }
 }
 
-@Composable
-private fun CustomerSearchRow(customer: Customer, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Default.Person, null, tint = FtdGray400, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(customer.displayName, color = FtdGray100, fontSize = 14.sp)
-            customer.phone?.takeIf { it.isNotBlank() }?.let {
-                Text(it, color = FtdGray400, fontSize = 11.sp)
-            }
-        }
-        Icon(Icons.Default.Check, null, tint = FtdCyan.copy(alpha = 0f), modifier = Modifier.size(14.dp))
-    }
-}
+// ── Vehicle (with VIN scan) ────────────────────────────────────────────────
 
 @Composable
-private fun InlineCustomerFields(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(value = state.inlineFirstName, onValueChange = viewModel::setInlineFirstName, label = { Text("First*") }, singleLine = true, modifier = Modifier.weight(1f), colors = fieldColors())
-            OutlinedTextField(value = state.inlineLastName, onValueChange = viewModel::setInlineLastName, label = { Text("Last") }, singleLine = true, modifier = Modifier.weight(1f), colors = fieldColors())
-        }
-        OutlinedTextField(value = state.inlinePhone, onValueChange = viewModel::setInlinePhone, label = { Text("Phone") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth(), colors = fieldColors())
-    }
-}
-
-@Composable
-private fun VehicleSection(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
+private fun VehicleSection(
+    state: NewAppointmentFormState,
+    viewModel: NewAppointmentViewModel,
+    onScanVin: () -> Unit,
+) {
     SectionCard("Vehicle", Icons.Default.DirectionsCar) {
         if (state.selectedCustomer != null && state.vehiclesForCustomer.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -392,7 +591,35 @@ private fun VehicleSection(state: NewAppointmentFormState, viewModel: NewAppoint
         if (state.selectedVehicle == null) {
             Spacer(Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = state.inlineVehicleVin, onValueChange = viewModel::setInlineVin, label = { Text("VIN (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = fieldColors())
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = state.inlineVehicleVin,
+                        onValueChange = viewModel::setInlineVin,
+                        label = { Text("VIN (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        colors = fieldColors(),
+                        trailingIcon = {
+                            if (state.isVinDecoding) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = FtdCyan)
+                            }
+                        },
+                    )
+                    IconButton(
+                        onClick = onScanVin,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.CameraAlt,
+                            contentDescription = "Scan VIN",
+                            tint = FtdCyan,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = state.inlineVehicleYear, onValueChange = viewModel::setInlineYear, label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(90.dp), colors = fieldColors())
                     OutlinedTextField(value = state.inlineVehicleMake, onValueChange = viewModel::setInlineMake, label = { Text("Make") }, singleLine = true, modifier = Modifier.weight(1f), colors = fieldColors())
@@ -402,6 +629,8 @@ private fun VehicleSection(state: NewAppointmentFormState, viewModel: NewAppoint
         }
     }
 }
+
+// ── Bay & Service ──────────────────────────────────────────────────────────
 
 @Composable
 private fun BayAndServiceSection(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
@@ -434,6 +663,8 @@ private fun BayAndServiceSection(state: NewAppointmentFormState, viewModel: NewA
     }
 }
 
+// ── Notes ──────────────────────────────────────────────────────────────────
+
 @Composable
 private fun NotesSection(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
     SectionCard("Notes", Icons.Default.Schedule) {
@@ -447,6 +678,8 @@ private fun NotesSection(state: NewAppointmentFormState, viewModel: NewAppointme
         )
     }
 }
+
+// ── Waiter toggle ──────────────────────────────────────────────────────────
 
 @Composable
 private fun WaiterSection(state: NewAppointmentFormState, viewModel: NewAppointmentViewModel) {
@@ -476,6 +709,8 @@ private fun WaiterSection(state: NewAppointmentFormState, viewModel: NewAppointm
     }
 }
 
+// ── Shared field colors ────────────────────────────────────────────────────
+
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = FtdCyan,
@@ -486,6 +721,8 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedLabelColor = FtdGray400,
     cursorColor = FtdCyan,
 )
+
+// ── Date picker ────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -512,6 +749,8 @@ private fun DatePickerSheet(
         DatePicker(state = state)
     }
 }
+
+// ── Time picker ────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -7,7 +7,6 @@ import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.repository.DtcRepository
 import com.fullthrottlediag.app.core.util.FtdResult
-import com.fullthrottlediag.app.core.util.isAuthError
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
