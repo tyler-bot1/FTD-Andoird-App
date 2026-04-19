@@ -7,6 +7,13 @@ import com.fullthrottlediag.app.core.model.CreateAuthorizationRequest
 import com.fullthrottlediag.app.core.model.CreateAuthorizationResponse
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
+import com.fullthrottlediag.app.core.model.ProcedureCrowdsourceRequest
+import com.fullthrottlediag.app.core.model.ProcedureDetail
+import com.fullthrottlediag.app.core.model.ProcedureRunPatchRequest
+import com.fullthrottlediag.app.core.model.ProcedureRunStartRequest
+import com.fullthrottlediag.app.core.model.ProcedureRunStartResponse
+import com.fullthrottlediag.app.core.model.ProceduresFeatureFlag
+import com.fullthrottlediag.app.core.model.ProceduresList
 import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.model.OdbReading
@@ -22,6 +29,7 @@ import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Query
 
 // ── Auth DTOs ─────────────────────────────────────────────────────────────────
 
@@ -207,4 +215,39 @@ interface FtdApiService {
     // run while the user is still on the login screen.
     @POST("telemetry/crash")
     suspend fun reportCrash(@Body body: CrashReportRequest): Response<CrashReportResponse>
+
+    // ── OBDLink MX+ Service Procedures ────────────────────────────────────────
+    // Mirrors `Full-Throttle-Diag-App1/artifacts/api-server/src/routes/procedures.ts`.
+
+    @GET("procedures")
+    suspend fun listProcedures(
+        @Query("vin") vin: String? = null,
+        @Query("system") system: String? = null,
+        @Query("make") make: String? = null,
+        @Query("model") model: String? = null,
+        @Query("year") year: Int? = null,
+    ): Response<ProceduresList>
+
+    @GET("procedures/{idOrSlug}")
+    suspend fun getProcedure(@Path("idOrSlug") idOrSlug: String): Response<ProcedureDetail>
+
+    @POST("procedures/runs")
+    suspend fun startProcedureRun(@Body body: ProcedureRunStartRequest): Response<ProcedureRunStartResponse>
+
+    @PATCH("procedures/runs/{id}")
+    suspend fun patchProcedureRun(
+        @Path("id") runId: Int,
+        @Body body: ProcedureRunPatchRequest,
+    ): Response<GenericOkResponse>
+
+    @POST("procedures/crowdsource")
+    suspend fun submitProcedureCrowdsource(@Body body: ProcedureCrowdsourceRequest): Response<GenericOkResponse>
+
+    /**
+     * Public master kill-switch for the whole Service Procedures feature.
+     * Returns `{ "enabled": boolean }` — the Android app should hide the menu
+     * entry and stop offering Leroy's `lookup_procedure` tool when false.
+     */
+    @GET("procedures/feature-flag")
+    suspend fun getProceduresFeatureFlag(): Response<ProceduresFeatureFlag>
 }

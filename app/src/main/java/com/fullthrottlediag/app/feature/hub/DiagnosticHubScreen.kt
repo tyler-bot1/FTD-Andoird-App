@@ -1,5 +1,10 @@
 package com.fullthrottlediag.app.feature.hub
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -72,12 +77,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.platform.LocalContext
+import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.diagnostics.BaselineScanSnapshot
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
 import com.fullthrottlediag.app.ui.components.MockDataBanner
+import timber.log.Timber
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
@@ -110,6 +119,45 @@ fun DiagnosticHubScreen(
     val sampleCount by viewModel.recordingSampleCount.collectAsState()
     val btState by viewModel.btState.collectAsState()
     val hasLeroyAnalysis by viewModel.hasLeroyAnalysis.collectAsState()
+    val lastConnectError by viewModel.lastConnectError.collectAsState()
+
+    val context = LocalContext.current
+    var permissionHint by remember { mutableStateOf<String?>(null) }
+
+    val api31BtPermissions = remember {
+        arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+    }
+
+    fun allApi31BtGranted(): Boolean = api31BtPermissions.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { granted ->
+        if (granted.values.all { it }) {
+            permissionHint = null
+            viewModel.connectAdapter()
+        } else {
+            Timber.tag("ObdBt").w("User denied Bluetooth runtime permissions from Diagnostic Hub")
+            permissionHint = "Allow both Bluetooth connect and scan (Nearby devices). Tap Connect again, " +
+                "or enable them in App info \u2192 Permissions."
+        }
+    }
+
+    fun startConnect() {
+        if (MockObdConfig.enabled) {
+            permissionHint = null
+            viewModel.connectAdapter()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !allApi31BtGranted()) {
+            btPermissionLauncher.launch(api31BtPermissions)
+        } else {
+            permissionHint = null
+            viewModel.connectAdapter()
+        }
+    }
 
     val handleBack: () -> Unit = {
         when (state) {
@@ -164,7 +212,10 @@ fun DiagnosticHubScreen(
                     modifier = Modifier.weight(1f),
                 ) { _ ->
                     when (val s = state) {
-                        is WorkflowState.Idle -> IdleHubContent(onConnect = { viewModel.connectAdapter() })
+                        is WorkflowState.Idle -> IdleHubContent(
+                            onConnect = { startConnect() },
+                            errorMessage = permissionHint ?: lastConnectError,
+                        )
                         is WorkflowState.AdapterDetected -> AdapterDetectedHubContent(s)
                         is WorkflowState.VehiclePowerDetected -> VehiclePowerHubContent()
                         is WorkflowState.VehicleIdentified -> VehicleIdentifiedHubContent(s)
@@ -221,7 +272,7 @@ fun DiagnosticHubScreen(
                         )
                         is WorkflowState.ConnectionError -> ConnectionErrorHubContent(
                             state = s,
-                            onRetry = { viewModel.retryConnection(); viewModel.connectAdapter() },
+                            onRetry = { viewModel.retryConnection(); startConnect() },
                             onCancel = { viewModel.returnToIdle() },
                         )
                     }
@@ -707,13 +758,34 @@ private fun QuickActionCard(
 // ─── Workflow state screens (matching WorkflowScreen patterns) ────────────────
 
 @Composable
-private fun IdleHubContent(onConnect: () -> Unit) {
+private fun IdleHubContent(onConnect: () -> Unit, errorMessage: String? = null) {
     CenteredHubColumn {
         Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(64.dp), tint = FtdOrange)
         Spacer(Modifier.height(16.dp))
         Text("Ready to Diagnose", style = MaterialTheme.typography.headlineMedium.copy(color = FtdGray100))
         Spacer(Modifier.height(8.dp))
         Text("Connect your OBD-II adapter to begin", style = FtdHudTileLabel.copy(color = FtdGray400))
+        if (!errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(20.dp))
+            Surface(
+                color = FtdErrorSurface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, FtdError),
+                modifier = Modifier.fillMaxWidth(0.85f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Filled.Error, contentDescription = null, tint = FtdError, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        errorMessage,
+                        style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(32.dp))
         Button(
             onClick = onConnect,
@@ -722,7 +794,7 @@ private fun IdleHubContent(onConnect: () -> Unit) {
         ) {
             Icon(Icons.Filled.Cable, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Connect to Vehicle")
+            Text(if (errorMessage.isNullOrBlank()) "Connect to Vehicle" else "Try Again")
         }
     }
 }

@@ -19,6 +19,9 @@ import com.fullthrottlediag.app.feature.dashboard.DashboardScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardViewModel
 import com.fullthrottlediag.app.feature.dtc.DtcScreen
 import com.fullthrottlediag.app.feature.live.LiveDataScreen
+import com.fullthrottlediag.app.feature.procedures.ProcedureDetailScreen
+import com.fullthrottlediag.app.feature.procedures.ProcedureRunScreen
+import com.fullthrottlediag.app.feature.procedures.ProceduresScreen
 import com.fullthrottlediag.app.feature.sessions.NewSessionScreen
 import com.fullthrottlediag.app.feature.sessions.SessionDetailScreen
 import com.fullthrottlediag.app.feature.sessions.SessionsScreen
@@ -232,6 +235,7 @@ fun FtdNavGraph(
                 onNavigateToLeroyChat = { navController.navigate(Screen.LeroyChat.noSession()) },
                 onNavigateToDtcLookup = { navController.navigate(Screen.DtcLookup.route) },
                 onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
+                onNavigateToProcedures = { navController.navigate(Screen.Procedures.forVin()) },
             )
         }
 
@@ -246,6 +250,43 @@ fun FtdNavGraph(
             DynoTuningScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },
+            )
+        }
+
+        // ── Service Procedures (OBDLink MX+ / UDS) ──────────────────────────
+        // Phase-1 mock-first: list, detail (safety + prereq checklist), run.
+        composable(
+            route = Screen.Procedures.route,
+            arguments = listOf(
+                navArgument("vin") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("system") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) {
+            ProceduresScreen(
+                onBack = { navController.popBackStack() },
+                onProcedureClick = { slug -> navController.navigate(Screen.ProcedureDetail.withId(slug)) },
+            )
+        }
+
+        composable(
+            route = Screen.ProcedureDetail.route,
+            arguments = listOf(navArgument("idOrSlug") { type = NavType.StringType }),
+        ) {
+            ProcedureDetailScreen(
+                onBack = { navController.popBackStack() },
+                onRunProcedure = { slug -> navController.navigate(Screen.ProcedureRun.start(slug)) },
+            )
+        }
+
+        composable(
+            route = Screen.ProcedureRun.route,
+            arguments = listOf(
+                navArgument("idOrSlug") { type = NavType.StringType },
+                navArgument("sessionId") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) {
+            ProcedureRunScreen(
+                onBack = { navController.popBackStack() },
             )
         }
 

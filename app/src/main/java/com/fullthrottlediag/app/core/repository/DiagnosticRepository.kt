@@ -182,12 +182,25 @@ class DiagnosticRepository @Inject constructor(
 
     suspend fun addReading(sessionId: Int, request: AddReadingRequest): FtdResult<OdbReading> {
         Timber.tag("API").d("POST /readings sessionId=$sessionId rpm=${request.rpm} speed=${request.speed}")
+
+        // Guard: if the parent session isn't in Room the FK constraint will crash the app.
+        val sessionExists = sessionDao.getById(sessionId) != null
+        if (!sessionExists) {
+            Timber.tag("API").w("POST /readings SKIP — session $sessionId not in local DB yet")
+            return FtdResult.Error("Session $sessionId not found locally")
+        }
+
         if (MockObdConfig.enabled) {
             val mockId = newMockReadingId(sessionId)
             val entity = request.toReadingEntity(mockId, sessionId)
-            readingDao.upsert(entity)
-            Timber.tag("API").d("POST /readings MOCK id=$mockId sessionId=$sessionId")
-            return FtdResult.Success(entity.toDomain())
+            return try {
+                readingDao.upsert(entity)
+                Timber.tag("API").d("POST /readings MOCK id=$mockId sessionId=$sessionId")
+                FtdResult.Success(entity.toDomain())
+            } catch (e: Exception) {
+                Timber.tag("API").e(e, "POST /readings MOCK FAIL sessionId=$sessionId")
+                FtdResult.Error(e.message ?: "Mock reading insert failed")
+            }
         }
         return try {
             val response = api.addReading(sessionId, request)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Lock
@@ -35,6 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -71,7 +75,10 @@ fun SpecialtyHubScreen(
     onNavigateToLeroyChat: () -> Unit = {},
     onNavigateToDtcLookup: () -> Unit = {},
     onNavigateToLiveData: () -> Unit = {},
+    onNavigateToProcedures: () -> Unit = {},
+    viewModel: SpecialtyHubViewModel = hiltViewModel(),
 ) {
+    val proceduresEnabled by viewModel.proceduresEnabled.collectAsState()
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
@@ -177,6 +184,20 @@ fun SpecialtyHubScreen(
                     accentColor = FtdSuccess,
                     onClick = onNavigateToLiveData,
                     modifier = Modifier.weight(1f),
+                )
+            }
+
+            // ── Service Procedures (OBDLink MX+) ────────────────────────
+            // Hidden until the backend `procedures_enabled` flag flips on
+            // (admin toggle in ftd-admin-service /settings.html). Defaults
+            // to false — Phase-1 only ships when ops explicitly enables it.
+            if (proceduresEnabled) {
+                ToolCard(
+                    icon = Icons.Filled.Build,
+                    label = "Service Procedures",
+                    subtitle = "Actuator tests & service resets via UDS",
+                    accentColor = FtdAmber,
+                    onClick = onNavigateToProcedures,
                 )
             }
 

@@ -39,6 +39,24 @@ sealed class Screen(val route: String) {
     data object DiagnosticHub : Screen("diagnostic_hub")
     data object DtcLookup   : Screen("dtc")
     data object SpecialtyHub : Screen("specialty_hub")
+    data object Procedures   : Screen("procedures?vin={vin}&system={system}") {
+        fun forVin(vin: String? = null, system: String? = null): String {
+            val parts = buildList {
+                vin?.let { add("vin=$it") }
+                system?.let { add("system=$it") }
+            }
+            return if (parts.isEmpty()) "procedures" else "procedures?" + parts.joinToString("&")
+        }
+    }
+    data object ProcedureDetail : Screen("procedures/{idOrSlug}") {
+        fun withId(idOrSlug: String) = "procedures/$idOrSlug"
+    }
+    data object ProcedureRun : Screen("procedures/{idOrSlug}/run?sessionId={sessionId}") {
+        fun start(idOrSlug: String, sessionId: Int? = null): String {
+            val qs = sessionId?.let { "?sessionId=$it" } ?: ""
+            return "procedures/$idOrSlug/run$qs"
+        }
+    }
     data object LabScope     : Screen("lab_scope")
     data object DynoTuning   : Screen("dyno_tuning")
     data object Settings    : Screen("settings")

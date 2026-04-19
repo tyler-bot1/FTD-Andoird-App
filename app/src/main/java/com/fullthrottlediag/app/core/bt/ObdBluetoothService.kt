@@ -65,6 +65,17 @@ class ObdBluetoothService @Inject constructor(
         Error,
     }
 
+    /**
+     * Coarse adapter capability tier from the ATI / STI probe.
+     *
+     * Generic = vanilla ELM327 / unknown clone — standard OBD-II only.
+     * Stn1110 = ScanTool STN1110 (OBDLink LX) — multi-bus + ST commands.
+     * Stn1170 = ScanTool STN1170 (OBDLink MX+) — full UDS / IO control / MS-CAN / SW-CAN.
+     * Stn2120 = ScanTool STN2120 (OBDLink CX/EX) — STN1170 + extras.
+     * Mock    = injected by [MockObdConfig] for emulator / demo flows.
+     */
+    enum class AdapterModel { Generic, Stn1110, Stn1170, Stn2120, Mock }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(BtState.Disconnected)
@@ -87,6 +98,15 @@ class ObdBluetoothService @Inject constructor(
     /** Name of the currently connected adapter. */
     private val _connectedAdapterName = MutableStateFlow<String?>(null)
     val connectedAdapterName: StateFlow<String?> = _connectedAdapterName.asStateFlow()
+
+    /**
+     * Detected adapter model from the ATI / STI capability probe. Set on every
+     * successful connect (real or mock). Used by the procedure engine to gate
+     * UDS execution against capability tier — only STN1170+ exposes the full
+     * raw-frame and multi-bus surface required for OBDLink MX+ procedures.
+     */
+    private val _adapterModel = MutableStateFlow(AdapterModel.Generic)
+    val adapterModel: StateFlow<AdapterModel> = _adapterModel.asStateFlow()
 
     private var socket: BluetoothSocket? = null
     private var inputStream: InputStream? = null
@@ -154,6 +174,7 @@ class ObdBluetoothService @Inject constructor(
             _state.value = BtState.Handshaking
             _connectedAdapterAddress.value = "MOCK"
             _connectedAdapterName.value = "Mock OBD Adapter"
+            _adapterModel.value = AdapterModel.Mock
             delay(400)
             _dtcResult.value = DtcReadResult()
             // Emit the initial frame BEFORE setting Connected so the replay cache
@@ -225,6 +246,7 @@ class ObdBluetoothService @Inject constructor(
 
             val handshakeStart = System.currentTimeMillis()
             initElm327()
+            probeAdapterCapability()
             val initDone = System.currentTimeMillis()
             fetchDtcs()
             val dtcDone = System.currentTimeMillis()
@@ -313,6 +335,7 @@ class ObdBluetoothService @Inject constructor(
         _dtcResult.value = DtcReadResult()
         _connectedAdapterAddress.value = null
         _connectedAdapterName.value = null
+        _adapterModel.value = AdapterModel.Generic
         noDataCounts.clear()
         sweepCount = 0
         if (MockObdConfig.enabled) MockObdFrameSource.reset()
@@ -337,25 +360,44 @@ class ObdBluetoothService @Inject constructor(
         if (preferredAddress.isNotBlank()) return preferredAddress to null
 
         val bonded = adapter.bondedDevices
+        // Always log the bonded set (with masked addresses) so support can see what
+        // the user has paired without needing a screenshot.
+        val pairedSummary = bonded.joinToString(", ") { d ->
+            "'${d.name.orEmpty()}'/***${d.address.takeLast(5)}"
+        }.ifEmpty { "<none>" }
+        Timber.tag(TAG).i("pickBondedAdapter — paired devices: $pairedSummary")
+
         if (bonded.isEmpty()) {
-            return null to "No paired Bluetooth devices. Pair your OBD-II adapter in system Bluetooth settings first."
+            return null to "No paired Bluetooth devices. Open Android Settings \u2192 Connections \u2192 Bluetooth, " +
+                "scan, tap your OBD adapter (e.g. \"OBDLink MX+\"), and pair (PIN is usually 1234 or 0000). " +
+                "Make sure the adapter is plugged in and the vehicle key is in the ON position."
         }
 
+        // Explicit covers OBDLink MX+/MX2/LX, STN-based clones, and the usual ELM327/Vgate family.
         val nameHints = listOf(
+            "OBDLINK", "OBD LINK", "MX+", "MX2", "MXP", "LX", "STN", "STN1", "STN2",
             "OBD", "ELM", "VGATE", "VLINK", "ICAR", "OBDII", "OBD2", "VEEPEAK", "CARISTA",
             "SCAN", "327", "BAFX", "AUTOPHIX", "KONNWEI", "FOXWELL", "ANCEL",
-            "LINK", "BT", "CH340", "HC-05", "HC-06",
+            "LINK", "CH340", "HC-05", "HC-06",
         )
         val byName = bonded.firstOrNull { d ->
             val n = d.name.orEmpty()
             nameHints.any { hint -> n.contains(hint, ignoreCase = true) }
         }
-        if (byName != null) return byName.address to null
+        if (byName != null) {
+            Timber.tag(TAG).i("pickBondedAdapter — matched '${byName.name}' by name hint")
+            return byName.address to null
+        }
 
         return when (bonded.size) {
-            1 -> bonded.first().address to null
+            1 -> {
+                Timber.tag(TAG).i("pickBondedAdapter — only one paired device, using '${bonded.first().name}' by elimination")
+                bonded.first().address to null
+            }
             else -> null to
-                "Several devices are paired and none look like an OBD adapter. Unpair extras or rename your dongle to include \"OBD\" or \"ELM\"."
+                "Found ${bonded.size} paired Bluetooth devices but none look like an OBD adapter. " +
+                "Unpair anything that isn't your OBD-II dongle, or in Bluetooth settings rename your " +
+                "dongle so its name contains \"OBD\" (e.g. \"OBDLink MX+\"). Currently paired: $pairedSummary"
         }
     }
 
@@ -637,7 +679,21 @@ class ObdBluetoothService @Inject constructor(
         }
     }
 
-    private fun sendCommand(
+    /**
+     * Internal serial-link primitive — package-internal so [Stn1170Adapter]
+     * and other UDS layers can issue raw AT / ST / OBD lines while sharing the
+     * same [adapterLock] that protects the polling loop.
+     *
+     * Callers MUST hold [adapterLock] (use [withAdapterLock]). Returns null on
+     * IO failure or if the link is not yet open.
+     */
+    internal fun sendCommand(
+        command: String,
+        timeoutMs: Long = CMD_TIMEOUT,
+        abortLinkOnIo: Boolean = false,
+    ): String? = sendCommandInternal(command, timeoutMs, abortLinkOnIo)
+
+    private fun sendCommandInternal(
         command: String,
         timeoutMs: Long = CMD_TIMEOUT,
         abortLinkOnIo: Boolean = false,
@@ -671,6 +727,48 @@ class ObdBluetoothService @Inject constructor(
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "sendCommand($command) failed")
             null
+        }
+    }
+
+    /**
+     * Run [block] under [adapterLock]. Public for [Stn1170Adapter] and other
+     * UDS-layer callers that need to issue multiple raw commands as an atomic
+     * sequence (e.g. ATSH header + 31 routine + read response) without the
+     * polling loop interleaving its own PID requests.
+     */
+    fun <T> withAdapterLock(block: () -> T): T {
+        adapterLock.lock()
+        try { return block() } finally { adapterLock.unlock() }
+    }
+
+    /** True only when [adapterLock] is currently held. Exposed for assertions. */
+    fun adapterLockHeldByCurrentThread(): Boolean = adapterLock.isHeldByCurrentThread
+
+    /**
+     * Probe the connected adapter for its model. Sends `ATI` (universal — every
+     * ELM327-clone responds with a banner string) and `STI` (ScanTool extension
+     * supported by every STN-series chip). Combines the two answers to derive
+     * the [AdapterModel] tier and writes it to [_adapterModel].
+     *
+     * Always called under handshaking, so [adapterLock] is not yet contended;
+     * we still grab it explicitly to keep the contract honest.
+     */
+    private fun probeAdapterCapability() {
+        adapterLock.lock()
+        try {
+            val ati = sendCommandInternal("ATI", timeoutMs = 1500, abortLinkOnIo = false)?.trim().orEmpty()
+            val sti = sendCommandInternal("STI", timeoutMs = 1500, abortLinkOnIo = false)?.trim().orEmpty()
+            val combined = "$ati|$sti".uppercase()
+            _adapterModel.value = when {
+                combined.contains("STN2120") -> AdapterModel.Stn2120
+                combined.contains("STN1170") || combined.contains("OBDLINK MX+") || combined.contains("MX+") -> AdapterModel.Stn1170
+                combined.contains("STN1110") || combined.contains("OBDLINK LX") -> AdapterModel.Stn1110
+                combined.contains("STN") -> AdapterModel.Stn1170 // unknown STN — assume mid-tier
+                else -> AdapterModel.Generic
+            }
+            Timber.tag(TAG).i("adapter capability probe — ati='$ati' sti='$sti' model=${_adapterModel.value}")
+        } finally {
+            adapterLock.unlock()
         }
     }
 

@@ -8,6 +8,7 @@ import com.fullthrottlediag.app.core.model.CreateRepairOrderRequest
 import com.fullthrottlediag.app.core.model.CreateVehicleRequest
 import com.fullthrottlediag.app.core.model.Customer
 import com.fullthrottlediag.app.core.model.CustomerHistoryResponse
+import com.fullthrottlediag.app.core.model.CustomerListResponse
 import com.fullthrottlediag.app.core.model.DiagnosticFinding
 import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
 import com.fullthrottlediag.app.core.model.ImportAiFindingsResponse
@@ -129,7 +130,7 @@ interface FtdShopApiService {
     suspend fun getCustomers(
         @Query("q") q: String? = null,
         @Query("limit") limit: Int? = null,
-    ): Response<List<Customer>>
+    ): Response<CustomerListResponse>
 
     @POST("customers")
     suspend fun createCustomer(@Body body: CreateCustomerRequest): Response<Customer>

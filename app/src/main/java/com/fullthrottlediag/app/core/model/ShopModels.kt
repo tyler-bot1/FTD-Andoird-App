@@ -36,6 +36,14 @@ data class Customer(
 }
 
 @Serializable
+data class CustomerListResponse(
+    val items: List<Customer>,
+    val limit: Int = 100,
+    val offset: Int = 0,
+    val hasMore: Boolean = false,
+)
+
+@Serializable
 data class CreateCustomerRequest(
     val firstName: String,
     val lastName: String? = null,

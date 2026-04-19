@@ -19,6 +19,7 @@ import com.fullthrottlediag.app.core.model.CreateRepairOrderRequest
 import com.fullthrottlediag.app.core.model.CreateVehicleRequest
 import com.fullthrottlediag.app.core.model.Customer
 import com.fullthrottlediag.app.core.model.CustomerHistoryResponse
+import com.fullthrottlediag.app.core.model.CustomerListResponse
 import com.fullthrottlediag.app.core.model.DeferredWork
 import com.fullthrottlediag.app.core.model.DiagnosticFinding
 import com.fullthrottlediag.app.core.model.Estimate
@@ -158,9 +159,9 @@ class ShopRepository @Inject constructor(
         query: String? = null,
         limit: Int = DEFAULT_PAGE_LIMIT,
     ): FtdResult<List<Customer>> =
-        safeCall("getCustomers", emptyBodyFallback = emptyList()) {
+        safeCall("getCustomers", emptyBodyFallback = CustomerListResponse(items = emptyList())) {
             api.getCustomers(q = query, limit = limit.coerceIn(1, MAX_PAGE_LIMIT))
-        }
+        }.map { it.items }
 
     suspend fun createCustomer(body: CreateCustomerRequest): FtdResult<Customer> =
         safeCall("createCustomer") { api.createCustomer(body) }

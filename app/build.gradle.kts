@@ -47,12 +47,20 @@ android {
             applicationIdSuffix = ".debug"
             // ── MOCK OBD ── set to false to use a real BT adapter in debug builds
             buildConfigField("boolean", "MOCK_OBD", "false")
+            // ── Service Procedures (OBDLink MX+ / UDS) ──
+            // Phase-1 default: real-adapter execution is OFF; only the mock
+            // path runs. Flip to true (or set PROCEDURES_REAL_EXECUTION=true
+            // in gradle.properties) once Phase-2 hardware validation passes.
+            buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
+                "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField("boolean", "MOCK_OBD", "false")
+            buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
+                "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
         }
     }
 

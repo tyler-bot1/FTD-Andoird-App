@@ -103,6 +103,11 @@ class DiagnosticHubViewModel @Inject constructor(
 
     val btState: StateFlow<ObdBluetoothService.BtState> = obdService.state
 
+    /** User-visible error from the BT layer (e.g. "no paired adapter", "permission denied").
+     *  Surfaced in IdleHubContent so a silent connect failure never leaves the
+     *  "Connect to Vehicle" button looking unresponsive. */
+    val lastConnectError: StateFlow<String?> = obdService.lastError
+
     val vehicleLabel: String
         get() {
             val ws = workflowManager.state.value
