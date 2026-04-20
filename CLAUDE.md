@@ -1,5 +1,7 @@
 # FTD Android Native — Claude Code Rules
 
+**FTD AI agent stack (team standard):** [../docs/ftd-ai-agent-stack.md](../docs/ftd-ai-agent-stack.md)
+
 ## Always give next steps after writing code
 
 After every coding session where files were modified or an APK was built, end the response with a **Next Steps** section:
