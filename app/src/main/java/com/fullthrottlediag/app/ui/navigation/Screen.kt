@@ -19,6 +19,11 @@ sealed class Screen(val route: String) {
     // Auth
     data object Login : Screen("login")
 
+    // Soft-block: subscription_admin successfully logged in but the tablet app
+    // is shop-scoped — show a screen pointing them to the web dashboard.
+    // See docs/identity-contract.md §6.
+    data object SubscriptionAdminBlock : Screen("subscription_admin_block")
+
     // Main destinations
     data object Dashboard    : Screen("dashboard")
     data object LiveData     : Screen("live_data")

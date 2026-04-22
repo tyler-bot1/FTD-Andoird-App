@@ -136,7 +136,7 @@ class AuthRepository @Inject constructor(
         tokenStore.saveToken("DEBUG_MOCK_TOKEN")
         _currentUser.value = User(
             id = 0, shopId = null, shopName = "Debug Shop",
-            username = "debug_user", displayName = "Debug User", role = "admin",
+            username = "debug_user", displayName = "Debug User", role = "shop_admin",
         )
         _isLoggedIn.value = true
         Timber.tag("Auth").i("MOCK LOGIN — debug mode, auth bypassed")

@@ -94,10 +94,12 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
         val shopFeatures = currentUser?.shopFeatures ?: com.fullthrottlediag.app.core.model.ShopFeatures()
 
         // After login, land users on their primary product screen:
+        //   - Subscription admin: soft-block (web-only role) — see docs/identity-contract.md §6
         //   - Shop-only or Combined: Workflow Board
         //   - Scanner-only: Diagnostic Hub (existing behavior)
         val startDestination = when {
             !isLoggedIn -> Screen.Login.route
+            currentUser?.isSubscriptionAdmin == true -> Screen.SubscriptionAdminBlock.route
             shopFeatures.shop_enabled -> Screen.WorkflowBoard.route
             else -> Screen.DiagnosticHub.route
         }
@@ -117,7 +119,7 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
 
         val backstackEntry  = navController.currentBackStackEntryAsState()
         val currentRoute    = backstackEntry.value?.destination?.route
-        val hideNavRoutes   = setOf(Screen.Login.route)
+        val hideNavRoutes   = setOf(Screen.Login.route, Screen.SubscriptionAdminBlock.route)
         val showBottomNav   = currentRoute != null && currentRoute !in hideNavRoutes
 
         val activity = LocalContext.current as ComponentActivity

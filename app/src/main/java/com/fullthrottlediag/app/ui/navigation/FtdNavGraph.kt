@@ -14,6 +14,7 @@ import androidx.navigation.navArgument
 import com.fullthrottlediag.app.feature.admin.AdminScreen
 import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.feature.auth.LoginScreen
+import com.fullthrottlediag.app.feature.auth.SubscriptionAdminBlockScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardScreen
 import com.fullthrottlediag.app.feature.dashboard.DashboardViewModel
 import com.fullthrottlediag.app.feature.dtc.DtcScreen
@@ -54,16 +55,24 @@ fun FtdNavGraph(
             val user by authVm.currentUser.collectAsState()
             LoginScreen(
                 onLoginSuccess = {
-                    val landing = if (user?.shopFeatures?.shop_enabled == true) {
-                        Screen.WorkflowBoard.route
-                    } else {
-                        Screen.DiagnosticHub.route
+                    // Subscription admins have shopId=null and no shop-scoped UI.
+                    // Soft-block them with a "use the web dashboard" screen rather
+                    // than land them on Dashboard/Hub with greyed-out controls.
+                    // See docs/identity-contract.md §6.
+                    val landing = when {
+                        user?.isSubscriptionAdmin == true -> Screen.SubscriptionAdminBlock.route
+                        user?.shopFeatures?.shop_enabled == true -> Screen.WorkflowBoard.route
+                        else -> Screen.DiagnosticHub.route
                     }
                     navController.navigate(landing) {
                         popUpTo(Screen.Login.route) { inclusive = true }
                     }
                 }
             )
+        }
+
+        composable(Screen.SubscriptionAdminBlock.route) {
+            SubscriptionAdminBlockScreen()
         }
 
         composable(Screen.Dashboard.route) {
