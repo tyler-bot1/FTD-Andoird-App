@@ -22,6 +22,7 @@ sealed class LeroyEvent {
         val supportingEvidence: List<String>?,
         val recommendedNextSteps: List<String>?,
         val technicianActions: List<String>?,
+        val suggestedGraphGroup: LeroySuggestedGraphGroup? = null,
     ) : LeroyEvent()
     data class Recommendation(val recommendation: String) : LeroyEvent()
     data class Error(val message: String) : LeroyEvent()
@@ -206,6 +207,18 @@ data class LeroySnapshotResult(
     @SerialName("path_taken") val pathTaken: String? = null,
     @SerialName("step_count") val stepCount: Int = 0,
     @SerialName("intermediate_findings") val intermediateFindings: List<String> = emptyList(),
+    @SerialName("suggested_graph_group") val suggestedGraphGroup: LeroySuggestedGraphGroup? = null,
+)
+
+/** Phase 5 — chart graph group routing returned by the Leroy agent. The Leroy
+ *  screen renders an "Open <label> graph" CTA that nav's back to the live data
+ *  screen with this group pre-selected. Mirrors `SuggestedGraphGroup` in
+ *  [diagnostic-agent-service/app/models/leroy_responses.py]. */
+@Serializable
+data class LeroySuggestedGraphGroup(
+    @SerialName("group_key") val groupKey: String,
+    val label: String,
+    val reason: String = "",
 )
 
 @Serializable
@@ -213,6 +226,30 @@ data class LeroySnapshotQuestion(
     val prompt: String = "",
     @SerialName("response_type") val responseType: String? = null,
     val options: List<LeroyQuestionOption>? = null,
+)
+
+// ── Drive-cycle per-operating-state sensor aggregates ──────────────────
+//
+// `OperatingStateWindow` captures what sensors were doing during each
+// maneuver (warm_idle, tip_in, cruise, wot, decel_fuel_cut …) across the
+// session. This gives Leroy the per-event sensor behavior it needs to score
+// drive-test data the way a technician reads it, rather than just "these
+// states appeared" + "this sensor trended up".
+
+@Serializable
+data class SensorStats(
+    val avg: Double,
+    val min: Double,
+    val max: Double,
+    @SerialName("sample_count") val sampleCount: Int,
+)
+
+@Serializable
+data class OperatingStateWindow(
+    val state: String,
+    @SerialName("observed_count") val observedCount: Int,
+    @SerialName("frame_count") val frameCount: Int,
+    val sensors: Map<String, SensorStats> = emptyMap(),
 )
 
 // ── Structured DTC for freeze frame support ─────────────────────────────
@@ -242,6 +279,8 @@ data class LeroyStartRequest(
     val diagnosticFacts: List<String> = emptyList(),
     val engineeredFeatures: Map<String, Double> = emptyMap(),
     val operatingStates: List<String> = emptyList(),
+    @SerialName("operating_state_windows")
+    val operatingStateWindows: List<OperatingStateWindow> = emptyList(),
     val staleSensors: List<String> = emptyList(),
     val ltftBank1: Double? = null,
     val stftBank2: Double? = null,

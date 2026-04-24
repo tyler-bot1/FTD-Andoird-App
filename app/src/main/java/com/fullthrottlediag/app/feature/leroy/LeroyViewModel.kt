@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
+import com.fullthrottlediag.app.core.diagnostics.OperatingStateWindowAccumulator
 import com.fullthrottlediag.app.core.model.AiCause
 import com.fullthrottlediag.app.core.model.FindingSeverity
 import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
@@ -17,6 +18,7 @@ import com.fullthrottlediag.app.core.model.LeroyMessageItem
 import com.fullthrottlediag.app.core.model.LeroyQuestionOption
 import com.fullthrottlediag.app.core.model.LeroyResponseType
 import com.fullthrottlediag.app.core.model.LeroySessionSummary
+import com.fullthrottlediag.app.core.model.LeroySuggestedGraphGroup
 import com.fullthrottlediag.app.core.diagnostics.VehicleContextBuilder
 import com.fullthrottlediag.app.core.model.LeroyStartRequest
 import com.fullthrottlediag.app.core.util.FtdResult
@@ -72,6 +74,9 @@ sealed class LeroyUiState {
         val conversationLog: List<ConversationEntry>,
         val pendingQuestion: LeroyEvent.Question? = null,
         val isStreaming: Boolean = true,
+        /** Phase 5 — chart graph group suggested by the agent. The Leroy screen
+         *  surfaces an "Open <label> graph" CTA that nav's back to live data. */
+        val suggestedGraphGroup: LeroySuggestedGraphGroup? = null,
     ) : LeroyUiState()
     data class Error(
         val message: String,
@@ -92,6 +97,7 @@ class LeroyViewModel @Inject constructor(
     private val obdService: ObdBluetoothService,
     private val activeTracker: ActiveLeroyTracker,
     private val stateCache: LeroyStateCache,
+    private val operatingStateWindows: OperatingStateWindowAccumulator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -453,6 +459,7 @@ class LeroyViewModel @Inject constructor(
             conversationLog.clear()
             skipAllQuestions = false
             findingsPushedForLeroyId = null
+            currentSuggestedGraphGroup = null
         }
         _progressMessages.value = if (isContinuation) listOf("Continuing analysis…") else emptyList()
         if (!isContinuation) {
@@ -608,6 +615,69 @@ class LeroyViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Fetch a short-lived Deepgram access token for streaming STT.
+     *
+     * Returns `null` on any error so the caller can gracefully fall back to
+     * the platform [android.speech.SpeechRecognizer]. We intentionally don't
+     * throw — voice is a nice-to-have and must never block the rest of the
+     * Leroy UI.
+     */
+    suspend fun fetchDeepgramToken(): String? {
+        return try {
+            leroyRepository.getDeepgramToken().token
+        } catch (e: Exception) {
+            Timber.tag("Leroy").w(e, "deepgram token fetch failed — falling back to platform STT")
+            null
+        }
+    }
+
+    /**
+     * Submit a technician photo as evidence for the active Leroy run.
+     *
+     * The image is already JPEG-compressed on the UI side (see
+     * [com.fullthrottlediag.app.feature.leroy.PhotoCapture]) — we just base64
+     * it and POST it through the repository. The backend forwards it to Leroy
+     * as a `photo_submission` reply; Leroy resumes on its existing stream,
+     * which this VM is already subscribed to, and will decide whether to call
+     * the `analyze_photo` vision tool.
+     */
+    fun submitPhoto(imageBase64: String, mimeType: String = "image/jpeg", caption: String? = null) {
+        val currentLeroyId = leroyId
+        if (currentLeroyId == null) {
+            addConversation(
+                ConversationIcon.ERROR,
+                "Cannot submit photo — no active Leroy session",
+                isError = true,
+            )
+            return
+        }
+        val label = caption?.takeIf { it.isNotBlank() } ?: "photo attached"
+        addConversation(ConversationIcon.INFO, "You: [${label}]")
+        activeTracker.updateMessage("Reviewing your photo…")
+
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    leroyRepository.submitLeroyPhoto(
+                        sessionId = sessionId,
+                        leroyId = currentLeroyId,
+                        imageBase64 = imageBase64,
+                        mimeType = mimeType,
+                        caption = caption,
+                    )
+                }
+            } catch (e: Exception) {
+                Timber.tag("Leroy").e(e, "submitPhoto failed")
+                addConversation(
+                    ConversationIcon.ERROR,
+                    "Photo upload failed: ${e.message ?: "unknown error"}",
+                    isError = true,
+                )
+            }
+        }
+    }
+
     private fun hasActiveOrPausedRun(): Boolean {
         val state = _uiState.value as? LeroyUiState.Workspace ?: return false
         return !hasReceivedTerminal || state.pendingQuestion != null
@@ -749,6 +819,21 @@ class LeroyViewModel @Inject constructor(
                     } else {
                         currentAnalysis = currentAnalysis.copy(status = "complete")
                     }
+                    // Phase 5 — pull the optional graph group routing out of the
+                    // final SSE event. snake_case → Kotlin nullable; an absent
+                    // field (legacy server) just leaves the CTA hidden.
+                    val groupObj = obj["suggested_graph_group"] as? kotlinx.serialization.json.JsonObject
+                    if (groupObj != null) {
+                        val key = groupObj["group_key"]?.jsonPrimitive?.contentOrNull
+                        val label = groupObj["label"]?.jsonPrimitive?.contentOrNull
+                        if (!key.isNullOrBlank() && !label.isNullOrBlank()) {
+                            currentSuggestedGraphGroup = LeroySuggestedGraphGroup(
+                                groupKey = key,
+                                label = label,
+                                reason = groupObj["reason"]?.jsonPrimitive?.contentOrNull ?: "",
+                            )
+                        }
+                    }
                     hasReceivedTerminal = true
                     emitWorkspace(isStreaming = false)
                 }
@@ -873,17 +958,24 @@ class LeroyViewModel @Inject constructor(
     }
 
     private fun emitWorkspace(
-        pendingQuestion: LeroyEvent.Question? = null,
+        pendingQuestion: LeroyEvent.Question? = (_uiState.value as? LeroyUiState.Workspace)?.pendingQuestion,
         isStreaming: Boolean = true,
+        suggestedGraphGroup: LeroySuggestedGraphGroup? =
+            (_uiState.value as? LeroyUiState.Workspace)?.suggestedGraphGroup
+                ?: currentSuggestedGraphGroup,
     ) {
         _uiState.value = LeroyUiState.Workspace(
             analysis = currentAnalysis,
             conversationLog = conversationLog.toList(),
             pendingQuestion = pendingQuestion,
             isStreaming = isStreaming,
+            suggestedGraphGroup = suggestedGraphGroup,
         )
         saveToCache()
     }
+
+    /** Phase 5 — sticky between SSE events; cleared on a fresh start. */
+    private var currentSuggestedGraphGroup: LeroySuggestedGraphGroup? = null
 
     /**
      * Called when the SSE stream terminates naturally. The Python backend closes the
@@ -1146,6 +1238,7 @@ class LeroyViewModel @Inject constructor(
             ltftBank2 = frame?.ltftBank2,
             deviceCapabilities = capabilities,
             isVehicleConnected = btConnected,
+            operatingStateWindows = operatingStateWindows.snapshot(),
         )
     }
 
