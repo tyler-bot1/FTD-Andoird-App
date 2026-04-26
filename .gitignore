@@ -11,3 +11,6 @@ captures/
 .cxx/
 *.orig
 CLAUDE.md.local-backup
+
+.kotlin/
+
