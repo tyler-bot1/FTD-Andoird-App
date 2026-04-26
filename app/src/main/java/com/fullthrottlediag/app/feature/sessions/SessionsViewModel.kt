@@ -32,6 +32,7 @@ import javax.inject.Inject
 private const val READING_POST_INTERVAL_MS = 5_000L
 /** After live data (OBD frames) stops, complete the session on the server so it leaves the active list. */
 private const val LIVE_DATA_IDLE_COMPLETE_MS = 5 * 60 * 1000L
+private const val STALE_ACTIVE_SESSION_COMPLETE_MS = 2 * 60 * 60 * 1000L
 
 @HiltViewModel
 class SessionsViewModel @Inject constructor(
@@ -123,7 +124,7 @@ class SessionsViewModel @Inject constructor(
         viewModelScope.launch {
             val snapshot = diagRepo.observeSessionsSnapshot()
             val now = System.currentTimeMillis()
-            val staleThresholdMs = LIVE_DATA_IDLE_COMPLETE_MS
+            val staleThresholdMs = STALE_ACTIVE_SESSION_COMPLETE_MS
             snapshot.filter { it.status == "active" }.forEach { session ->
                 val createdMs = session.createdAt?.runCatching {
                     Instant.parse(this).toEpochMilli()

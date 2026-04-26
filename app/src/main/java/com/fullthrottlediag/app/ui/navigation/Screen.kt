@@ -1,18 +1,19 @@
 package com.fullthrottlediag.app.ui.navigation
 
+import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.fullthrottlediag.app.R
 import com.fullthrottlediag.app.core.model.ShopFeatures
 
 sealed class Screen(val route: String) {
@@ -32,12 +33,16 @@ sealed class Screen(val route: String) {
     data object SessionDetail : Screen("sessions/{sessionId}") {
         fun withId(id: Int) = "sessions/$id"
     }
-    data object Leroy : Screen("leroy/{sessionId}") {
+    data object Leroy : Screen("leroy/{sessionId}?leroyId={leroyId}") {
         fun withId(id: Int) = "leroy/$id"
+        fun review(sessionId: Int, leroyId: String) = "leroy/$sessionId?leroyId=$leroyId"
     }
     data object Workflow     : Screen("workflow")
     data object DiagnosticHub : Screen("diagnostic_hub")
     data object DtcLookup   : Screen("dtc")
+    data object ReadinessMonitors : Screen("readiness")
+    data object VehicleNetwork : Screen("vehicle_network")
+    data object BidirControls : Screen("bidir_controls")
     data object SpecialtyHub : Screen("specialty_hub")
     data object Procedures   : Screen("procedures?vin={vin}&system={system}") {
         fun forVin(vin: String? = null, system: String? = null): String {
@@ -115,54 +120,56 @@ sealed class Screen(val route: String) {
 
 data class BottomNavItem(
     val screen: Screen,
-    val icon: ImageVector,
+    val icon: ImageVector? = null,
+    @DrawableRes val iconRes: Int? = null,
     val label: String,
 )
 
 /**
  * Static list — used only as a fallback. Real apps should pull from [bottomNavItemsFor].
+ * 5 tabs, Leroy anchored at index 2 (dead center).
  */
 val bottomNavItems = listOf(
-    BottomNavItem(Screen.Dashboard, Icons.Filled.Home,     "Home"),
-    BottomNavItem(Screen.Sessions,  Icons.Filled.History,  "Sessions"),
-    BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
-    BottomNavItem(Screen.DtcLookup, Icons.Filled.BugReport,"Codes"),
-    BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
-    BottomNavItem(Screen.LeroyHub,  Icons.Filled.Forum,    "Leroy"),
-    BottomNavItem(Screen.Settings,  Icons.Filled.Settings, "Settings"),
+    BottomNavItem(Screen.Dashboard, icon = Icons.Filled.Home, label = "Home"),
+    BottomNavItem(Screen.DiagnosticHub, icon = Icons.Filled.Analytics, label = "Scan"),
+    BottomNavItem(Screen.LeroyHub, iconRes = R.drawable.ic_leroy_volt, label = "Leroy"),
+    BottomNavItem(Screen.Sessions, icon = Icons.Filled.History, label = "Sessions"),
+    BottomNavItem(Screen.Settings, icon = Icons.Filled.Settings, label = "Settings"),
 )
 
 /**
  * Return the appropriate bottom-nav tabs based on the caller's product mode.
+ * Leroy is always the center tab regardless of mode.
  *
- * - Scanner only: Home, Sessions, Scan, Codes, Settings (the classic view)
- * - Shop only:    Home, Board, Customers, Sessions, Settings (shop workflow only)
- * - Combined:     Home, Board, Scan, Sessions, Settings (combined: board is entry, scan still present)
+ *   Scanner-only (5) : Home | Scan    | Leroy | Sessions  | Settings
+ *   Full access  (7) : Home | Scan    | Sessions | Leroy | Board | Customers | Settings
+ *   Shop-only    (7) : Home | Sessions | Board | Leroy | Customers | Schedule | Settings
  */
 fun bottomNavItemsFor(features: ShopFeatures): List<BottomNavItem> {
     val scanner = features.scanner_enabled
     val shop = features.shop_enabled
     return when {
+        // 7 tabs — Leroy at index 3 (dead center)
         shop && scanner -> listOf(
-            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
-            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
-            BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, "Schedule"),
-            BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
-            BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, "Scan"),
-            BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
-            BottomNavItem(Screen.LeroyHub, Icons.Filled.Forum, "Leroy"),
-            BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
+            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, label = "Home"),
+            BottomNavItem(Screen.DiagnosticHub, Icons.Filled.Analytics, label = "Scan"),
+            BottomNavItem(Screen.Sessions, Icons.Filled.History, label = "Sessions"),
+            BottomNavItem(Screen.LeroyHub, iconRes = R.drawable.ic_leroy_volt, label = "Leroy"),
+            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, label = "Board"),
+            BottomNavItem(Screen.Customers, Icons.Filled.People, label = "Customers"),
+            BottomNavItem(Screen.Settings, Icons.Filled.Settings, label = "Settings"),
         )
+        // 7 tabs — Leroy at index 3 (dead center)
         shop -> listOf(
-            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, "Home"),
-            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, "Board"),
-            BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, "Schedule"),
-            BottomNavItem(Screen.Customers, Icons.Filled.People, "Customers"),
-            BottomNavItem(Screen.SpecialtyHub, Icons.Filled.Build, "Tools"),
-            BottomNavItem(Screen.LeroyHub, Icons.Filled.Forum, "Leroy"),
-            BottomNavItem(Screen.Sessions, Icons.Filled.History, "Sessions"),
-            BottomNavItem(Screen.Settings, Icons.Filled.Settings, "Settings"),
+            BottomNavItem(Screen.Dashboard, Icons.Filled.Home, label = "Home"),
+            BottomNavItem(Screen.Sessions, Icons.Filled.History, label = "Sessions"),
+            BottomNavItem(Screen.WorkflowBoard, Icons.Filled.ViewColumn, label = "Board"),
+            BottomNavItem(Screen.LeroyHub, iconRes = R.drawable.ic_leroy_volt, label = "Leroy"),
+            BottomNavItem(Screen.Customers, Icons.Filled.People, label = "Customers"),
+            BottomNavItem(Screen.AppointmentCalendar, Icons.Filled.CalendarMonth, label = "Schedule"),
+            BottomNavItem(Screen.Settings, Icons.Filled.Settings, label = "Settings"),
         )
-        else -> bottomNavItems // scanner-only or unknown — classic
+        // 5 tabs — Leroy at index 2 (dead center)
+        else -> bottomNavItems
     }
 }

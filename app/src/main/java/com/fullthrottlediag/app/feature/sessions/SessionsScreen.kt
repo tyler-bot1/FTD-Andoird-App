@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -47,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +94,13 @@ fun SessionsScreen(
 
     var pendingDelete by remember { mutableStateOf<DiagnosticSession?>(null) }
     val pullState = rememberPullToRefreshState()
+
+    var currentPage by remember { mutableStateOf(0) }
+    val pageCount = ((sessions.size + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
+    LaunchedEffect(sessions.size) {
+        if (currentPage >= pageCount) currentPage = 0
+    }
+    val pageItems = sessions.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
 
     LaunchedEffect(Unit) { viewModel.refresh() }
 
@@ -192,16 +202,27 @@ fun SessionsScreen(
                             EmptySessionsList(onNewSession = onNewSessionClick)
                         }
                         else -> {
-                            LazyColumn(
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                items(sessions, key = { it.id }) { session ->
-                                    SessionListItem(
-                                        session = session,
-                                        onClick = { onSessionClick(session.id) },
-                                        onDelete = { pendingDelete = session },
+                            Column(Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                ) {
+                                    items(pageItems, key = { it.id }) { session ->
+                                        SessionListItem(
+                                            session = session,
+                                            onClick = { onSessionClick(session.id) },
+                                            onDelete = { pendingDelete = session },
+                                        )
+                                    }
+                                }
+                                if (pageCount > 1) {
+                                    PaginationBar(
+                                        currentPage = currentPage,
+                                        pageCount = pageCount,
+                                        onPageChange = { currentPage = it },
                                     )
                                 }
                             }
@@ -211,6 +232,96 @@ fun SessionsScreen(
             }
         }
     }
+}
+
+private const val PAGE_SIZE = 10
+
+@Composable
+private fun PaginationBar(
+    currentPage: Int,
+    pageCount: Int,
+    onPageChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = { if (currentPage > 0) onPageChange(currentPage - 1) },
+            enabled = currentPage > 0,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Previous page",
+                tint = if (currentPage > 0) FtdGray100 else FtdGray400.copy(alpha = 0.4f),
+            )
+        }
+
+        // Compact page list with ellipsis around current page when many pages.
+        val pages = remember(currentPage, pageCount) { buildPageNumbers(currentPage, pageCount) }
+        pages.forEach { entry ->
+            when (entry) {
+                is PageEntry.Number -> {
+                    val active = entry.page == currentPage
+                    Surface(
+                        onClick = { if (!active) onPageChange(entry.page) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (active) FtdOrange else FtdCardBg,
+                        border = BorderStroke(1.dp, if (active) FtdOrange else FtdBorder),
+                        modifier = Modifier.padding(horizontal = 3.dp),
+                    ) {
+                        Text(
+                            "${entry.page + 1}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = if (active) FtdGray950 else FtdGray100,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                }
+                PageEntry.Ellipsis -> {
+                    Text(
+                        "…",
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        style = MaterialTheme.typography.labelMedium.copy(color = FtdGray400),
+                    )
+                }
+            }
+        }
+
+        IconButton(
+            onClick = { if (currentPage < pageCount - 1) onPageChange(currentPage + 1) },
+            enabled = currentPage < pageCount - 1,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Next page",
+                tint = if (currentPage < pageCount - 1) FtdGray100 else FtdGray400.copy(alpha = 0.4f),
+            )
+        }
+    }
+}
+
+private sealed interface PageEntry {
+    data class Number(val page: Int) : PageEntry
+    data object Ellipsis : PageEntry
+}
+
+private fun buildPageNumbers(current: Int, total: Int): List<PageEntry> {
+    if (total <= 7) return (0 until total).map { PageEntry.Number(it) }
+    val out = mutableListOf<PageEntry>()
+    out += PageEntry.Number(0)
+    val windowStart = (current - 1).coerceAtLeast(1)
+    val windowEnd = (current + 1).coerceAtMost(total - 2)
+    if (windowStart > 1) out += PageEntry.Ellipsis
+    for (i in windowStart..windowEnd) out += PageEntry.Number(i)
+    if (windowEnd < total - 2) out += PageEntry.Ellipsis
+    out += PageEntry.Number(total - 1)
+    return out
 }
 
 @Composable
@@ -344,10 +455,10 @@ private fun SessionListItem(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             if (aiStatus.hasLeroy) {
-                                Image(
-                                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp).clip(CircleShape),
+                                LeroyPulseBadge(
+                                    modifier = Modifier.size(14.dp),
+                                    size = 14.dp,
+                                    showWordmark = false,
                                 )
                             }
                             Text(

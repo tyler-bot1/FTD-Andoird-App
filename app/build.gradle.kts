@@ -53,6 +53,11 @@ android {
             // in gradle.properties) once Phase-2 hardware validation passes.
             buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
                 "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
+            // ── OEM-enhanced PIDs (mode 22 / UDS, manufacturer-specific) ──
+            // ON for dev so testers can see OEM dictionary polls in logs and chart;
+            // hardware validation per make is required before flipping prod ON.
+            buildConfigField("boolean", "OEM_ENHANCED_PIDS",
+                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "true"}")
         }
         release {
             isMinifyEnabled = true
@@ -61,6 +66,8 @@ android {
             buildConfigField("boolean", "MOCK_OBD", "false")
             buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
                 "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
+            buildConfigField("boolean", "OEM_ENHANCED_PIDS",
+                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "false"}")
         }
     }
 

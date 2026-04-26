@@ -27,4 +27,10 @@ interface ReadingDao {
 
     @Query("DELETE FROM readings WHERE sessionId = :sessionId")
     suspend fun deleteForSession(sessionId: Int)
+
+    @Query("DELETE FROM readings")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM readings WHERE sessionId NOT IN (:sessionIds)")
+    suspend fun deleteNotInSessions(sessionIds: List<Int>)
 }

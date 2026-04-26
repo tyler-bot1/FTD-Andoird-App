@@ -8,6 +8,8 @@ import android.graphics.pdf.PdfDocument
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.fullthrottlediag.app.feature.leroy.voice.DeepgramSession
+import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +47,7 @@ import androidx.compose.runtime.*
 import com.fullthrottlediag.app.core.model.LeroyFeedbackRequest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -58,6 +61,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.model.*
+import com.fullthrottlediag.app.ui.components.KeepScreenOn
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,6 +72,60 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.util.Locale
+
+@Composable
+private fun OpenGraphGroupBanner(
+    label: String,
+    reason: String,
+    onOpen: () -> Unit,
+) {
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(8.dp),
+        color = FtdAmber.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, FtdAmber.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                Icons.Filled.ShowChart,
+                contentDescription = null,
+                tint = FtdAmber,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Open $label graph",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        color = FtdAmber,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+                if (reason.isNotBlank()) {
+                    Text(
+                        reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                "OPEN",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = FtdAmber,
+                    fontWeight = FontWeight.Bold,
+                ),
+            )
+        }
+    }
+}
 
 private enum class LeroyTab(val label: String) {
     ANALYSIS("Analysis"),
@@ -83,6 +142,10 @@ fun LeroyScreen(
     onNavigateToEstimate: ((Int) -> Unit)? = null,
     onNavigateToInvoice: ((Int) -> Unit)? = null,
     onNavigateToInspection: ((Int) -> Unit)? = null,
+    /** Phase 5 — open the live-data hub on the supplied graph group key. The
+     *  caller in [FtdNavGraph] sets [PendingGraphGroupBus] before nav so the
+     *  destination ViewModel picks it up on init. */
+    onOpenGraphGroup: ((String) -> Unit)? = null,
     viewModel: LeroyViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -102,8 +165,11 @@ fun LeroyScreen(
     var showCancelDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    KeepScreenOn()
+
     LaunchedEffect(historyLoaded) {
         if (historyLoaded && uiState is LeroyUiState.Idle) {
+            if (viewModel.isHistoricalReview) return@LaunchedEffect
             // If we arrived via the persistent banner while a run was in progress,
             // rejoin the existing SSE stream instead of kicking off a fresh analysis.
             val reconnected = viewModel.tryReconnectToActiveRun()
@@ -123,6 +189,36 @@ fun LeroyScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasAudioPermission.value = granted
+    }
+
+    // Streaming STT — Deepgram over WebSocket. We instantiate the session
+    // lazily when the tech first taps the mic, so screens with voice off
+    // pay no WS/auth cost. Falls back to SpeechRecognizer if token mint
+    // fails (backend not configured, offline, etc.).
+    val voiceScope = rememberCoroutineScope()
+    val deepgramSessionState = remember {
+        mutableStateOf<DeepgramSession?>(null)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            deepgramSessionState.value?.dispose()
+            deepgramSessionState.value = null
+        }
+    }
+
+    // Photo evidence capture — hoisted controller hands us compressed JPEG
+    // bytes, we forward straight to the Leroy VM which POSTs to the backend.
+    var photoErrorMessage by remember { mutableStateOf<String?>(null) }
+    val photoCapture = rememberLeroyPhotoCapture(
+        onPhotoReady = { base64, mime ->
+            viewModel.submitPhoto(imageBase64 = base64, mimeType = mime)
+        },
+        onError = { msg -> photoErrorMessage = msg },
+    )
+    LaunchedEffect(photoErrorMessage) {
+        val msg = photoErrorMessage ?: return@LaunchedEffect
+        timber.log.Timber.tag("LeroyPhoto").w(msg)
+        photoErrorMessage = null
     }
 
     // Generate + share PDF when report JSON arrives
@@ -188,10 +284,10 @@ fun LeroyScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp).clip(CircleShape),
+                        LeroyPulseBadge(
+                            modifier = Modifier.size(32.dp),
+                            size = 32.dp,
+                            showWordmark = false,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text("Leroy")
@@ -253,11 +349,7 @@ fun LeroyScreen(
         bottomBar = {
             val ws = uiState as? LeroyUiState.Workspace
 
-            fun startVoice() {
-                if (!hasAudioPermission.value) {
-                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    return
-                }
+            fun startPlatformRecognizer() {
                 if (!SpeechRecognizer.isRecognitionAvailable(context)) return
                 isListening = true
                 val sr = SpeechRecognizer.createSpeechRecognizer(context)
@@ -288,9 +380,64 @@ fun LeroyScreen(
                 sr.startListening(intent)
             }
 
-            if (ws?.pendingQuestion != null) {
+            fun startVoice() {
+                if (!hasAudioPermission.value) {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    return
+                }
+
+                // Toggle off when already streaming — second tap = stop.
+                val existing = deepgramSessionState.value
+                if (existing != null && isListening) {
+                    existing.stop()
+                    return
+                }
+
+                voiceScope.launch {
+                    val token = viewModel.fetchDeepgramToken()
+                    if (token.isNullOrBlank()) {
+                        // Backend not configured or transient failure → fall back
+                        // to the platform recognizer so voice still works.
+                        startPlatformRecognizer()
+                        return@launch
+                    }
+                    isListening = true
+                    voiceText = ""
+                    val session = DeepgramSession(
+                        onPartial = { text -> voiceText = text },
+                        onFinal = { text ->
+                            voiceText = text
+                            isListening = false
+                        },
+                        onError = { msg ->
+                            timber.log.Timber.tag("LeroyVoice").w(msg)
+                            isListening = false
+                            // On explicit Deepgram error, fall through to platform STT
+                            // so the tech isn't stranded with a dead mic button.
+                            deepgramSessionState.value = null
+                            startPlatformRecognizer()
+                        },
+                        onClosed = {
+                            isListening = false
+                            deepgramSessionState.value = null
+                        },
+                    )
+                    deepgramSessionState.value = session
+                    session.start(accessToken = token)
+                }
+            }
+
+            // When the SSE stream closes without a terminal event AND without a pending
+            // question, the backend is still working internally (graph mid-step or
+            // recovering). We do NOT fabricate a question — prompting the user to type
+            // anything would be a bad UX since Leroy isn't actually waiting on them.
+            // Instead the ViewModel auto-polls the snapshot endpoint to detect when
+            // the run resumes or completes; we show a passive "still working" chat bar.
+            val effectiveQuestion = ws?.pendingQuestion
+
+            if (effectiveQuestion != null) {
                 QuestionBottomCard(
-                    question = ws.pendingQuestion,
+                    question = effectiveQuestion,
                     onSubmit = { viewModel.submitReply(it) },
                     onSkip = { viewModel.skipQuestion() },
                     isListening = isListening,
@@ -299,13 +446,21 @@ fun LeroyScreen(
                     onVoiceClear = { voiceText = "" },
                 )
             } else if (ws != null || uiState is LeroyUiState.Error) {
+                // Treat "paused without question" as streaming=true from the chat bar's
+                // perspective so the user sees a working indicator instead of an
+                // enabled send button that looks like Leroy is waiting on them.
+                val isPausedWithoutQuestion = ws != null
+                    && !ws.isStreaming
+                    && ws.pendingQuestion == null
+                    && ws.analysis.status != "complete"
                 TechnicianChatBar(
-                    isStreaming = (ws?.isStreaming == true),
+                    isStreaming = (ws?.isStreaming == true) || isPausedWithoutQuestion,
                     onSend = { viewModel.sendMessage(it) },
                     isListening = isListening,
                     voiceText = voiceText,
                     onVoiceStart = { startVoice() },
                     onVoiceClear = { voiceText = "" },
+                    onPhotoCapture = { photoCapture.launch() },
                 )
             }
         },
@@ -317,12 +472,24 @@ fun LeroyScreen(
                 is LeroyUiState.Workspace -> {
                     TabRow(selectedTab, state) { selectedTab = it }
 
+                    // Phase 5 — graph group CTA. Sticky between tabs; null on
+                    // legacy server / when no rule matched. Tap loads the group
+                    // on the live data screen via PendingGraphGroupBus.
+                    state.suggestedGraphGroup?.let { group ->
+                        OpenGraphGroupBanner(
+                            label = group.label,
+                            reason = group.reason,
+                            onOpen = { onOpenGraphGroup?.invoke(group.groupKey) },
+                        )
+                    }
+
                     when (selectedTab) {
                         LeroyTab.ANALYSIS -> AnalysisTab(
                             analysis = state.analysis,
                             isStreaming = state.isStreaming,
                             progressMessages = progressMessages,
                             thinkingStream = thinkingStream,
+                            pendingQuestionPrompt = state.pendingQuestion?.prompt,
                         )
                         LeroyTab.TEST_PLAN -> TestPlanTab(state.analysis)
                         LeroyTab.CUSTOMER -> CustomerTab(
@@ -463,10 +630,11 @@ private fun StartingContent(progressMessages: List<String> = emptyList()) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Image(
-            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+        LeroyPulseBadge(
+            modifier = Modifier.size(72.dp),
+            size = 72.dp,
+            showWordmark = true,
             contentDescription = "Leroy",
-            modifier = Modifier.size(64.dp).clip(CircleShape),
         )
         Spacer(Modifier.height(16.dp))
         Text(
@@ -536,11 +704,10 @@ fun ThinkingStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(bottom = 6.dp),
                 ) {
-                    Image(
-                        painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp).clip(CircleShape),
-                        alpha = dotAlpha,
+                    LeroyPulseBadge(
+                        modifier = Modifier.size(20.dp).alpha(dotAlpha),
+                        size = 20.dp,
+                        showWordmark = false,
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
@@ -618,6 +785,7 @@ private fun AnalysisTab(
     isStreaming: Boolean,
     progressMessages: List<String> = emptyList(),
     thinkingStream: String = "",
+    pendingQuestionPrompt: String? = null,
 ) {
     val isComplete = analysis.status == "complete"
     val showThinkingStrip = isStreaming && !isComplete
@@ -643,8 +811,15 @@ private fun AnalysisTab(
             if (!isComplete) {
                 if (isStreaming) {
                     item(key = "analyzing-placeholder") { AnalyzingPlaceholder() }
+                } else if (!pendingQuestionPrompt.isNullOrBlank()) {
+                    item(key = "waiting-placeholder") {
+                        WaitingForInputPlaceholder(questionPrompt = pendingQuestionPrompt)
+                    }
                 } else {
-                    item(key = "waiting-placeholder") { WaitingForInputPlaceholder() }
+                    // No pending question + stream ended without terminal = backend is
+                    // still working internally. Show a passive "still working" indicator
+                    // instead of prompting the user for input they don't need to provide.
+                    item(key = "still-working-placeholder") { AnalyzingPlaceholder() }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
                 return@LazyColumn
@@ -653,12 +828,11 @@ private fun AnalysisTab(
             // ── From here down: only renders once analysis.status == "complete" ──
 
             // Urgency/driveability banner — always first when present
-            val showUrgency = analysis.driveability != null &&
-                analysis.driveability != "no_restriction"
-            if (showUrgency) {
+            val driveabilityValue = analysis.driveability
+            if (driveabilityValue != null && driveabilityValue != "no_restriction") {
                 item(key = "urgency-banner") {
                     UrgencyBanner(
-                        driveability = analysis.driveability!!,
+                        driveability = driveabilityValue,
                         urgency = analysis.urgency,
                         safetyRisk = analysis.safetyRisk,
                         safetyNotes = analysis.safetyNotes,
@@ -717,6 +891,53 @@ private fun AnalysisTab(
                 items(interpretedSignals, key = { "ss-${it.id}" }) { SupportingSignalRow(it) }
             }
 
+            // Empty-state guard — if we reached here and have nothing to show
+            // (all fields blank/empty), the session data isn't available locally.
+            // Show a neutral card rather than a blank white screen.
+            val hasContent = analysis.currentAssessment.summary.isNotBlank()
+                || analysis.likelyCauses.isNotEmpty()
+                || analysis.recommendedNextChecks.isNotEmpty()
+                || analysis.observedSignals.isNotEmpty()
+                || analysis.contradictorySignals.isNotEmpty()
+                || analysis.missingEvidence.isNotEmpty()
+                || analysis.faultDomain != null
+                || !analysis.customerSummary.isNullOrBlank()
+            if (!hasContent) {
+                item(key = "no-data-placeholder") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.SmartToy,
+                                contentDescription = null,
+                                modifier = Modifier.size(32.dp),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                            )
+                            Text(
+                                "Analysis details unavailable",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "The full breakdown for this session couldn't be retrieved. " +
+                                    "Tap \"Continue with Leroy\" to start a fresh analysis.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(8.dp)) }
         }
 }
@@ -737,12 +958,12 @@ private fun AnalyzingPlaceholder() {
 }
 
 @Composable
-private fun WaitingForInputPlaceholder() {
+private fun WaitingForInputPlaceholder(questionPrompt: String? = null) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
     ) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
             Icon(
                 Icons.Filled.QuestionAnswer,
                 contentDescription = null,
@@ -757,7 +978,15 @@ private fun WaitingForInputPlaceholder() {
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
-                Spacer(Modifier.height(2.dp))
+                if (!questionPrompt.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        questionPrompt,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
                     "Answer or skip the question below to continue. Results will appear once analysis is complete.",
                     style = MaterialTheme.typography.bodySmall,
@@ -893,7 +1122,12 @@ private fun AssessmentCard(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Text(assessment.summary, style = MaterialTheme.typography.bodyMedium)
+            // Guard: if the summary is a raw JSON blob (backend stored JSON in this
+            // text field), show a neutral placeholder rather than a wall of braces.
+            val displaySummary = assessment.summary
+                .takeIf { !it.trimStart().startsWith("{") && !it.trimStart().startsWith("[") }
+                ?: "Analysis complete. Open the Activity tab to see the full session log."
+            Text(displaySummary, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -1130,7 +1364,7 @@ private fun QuestionBottomCard(
 
             if (showOptions) {
                 Spacer(Modifier.height(10.dp))
-                question.options!!.forEach { option ->
+                question.options.orEmpty().forEach { option ->
                     val isSelected = selectedOption?.id == option.id
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
@@ -1205,6 +1439,7 @@ private fun TechnicianChatBar(
     voiceText: String = "",
     onVoiceStart: () -> Unit = {},
     onVoiceClear: () -> Unit = {},
+    onPhotoCapture: (() -> Unit)? = null,
 ) {
     var message by remember { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
@@ -1263,6 +1498,23 @@ private fun TechnicianChatBar(
                     ),
                 )
                 Spacer(Modifier.width(6.dp))
+                if (onPhotoCapture != null) {
+                    IconButton(
+                        onClick = onPhotoCapture,
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                    ) {
+                        Icon(
+                            Icons.Filled.PhotoCamera,
+                            contentDescription = "Attach photo",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 IconButton(
                     onClick = onVoiceStart,
                     modifier = Modifier.size(40.dp),
@@ -1397,7 +1649,8 @@ private fun TestPlanTab(analysis: LeroyAnalysisState) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
 
-        if (analysis.faultDomain != null) {
+        val faultDomainValue = analysis.faultDomain
+        if (faultDomainValue != null) {
             item(key = "domain") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1412,7 +1665,7 @@ private fun TestPlanTab(analysis: LeroyAnalysisState) {
                         Column {
                             Text("Fault Domain", style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(analysis.faultDomain!!.replace("_", " ").replaceFirstChar { it.uppercase() },
+                            Text(faultDomainValue.replace("_", " ").replaceFirstChar { it.uppercase() },
                                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -1682,7 +1935,7 @@ private fun CustomerTab(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                 ) {
                     Text(
-                        analysis.customerSummary!!,
+                        analysis.customerSummary.orEmpty(),
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -1708,7 +1961,7 @@ private fun CustomerTab(
                             tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            analysis.consequenceIfIgnored!!,
+                            analysis.consequenceIfIgnored.orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -1933,8 +2186,9 @@ private fun CustomerFindingRow(finding: com.fullthrottlediag.app.core.model.Diag
             Column(modifier = Modifier.weight(1f)) {
                 Text(finding.title, style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold)
-                if (!finding.description.isNullOrBlank()) {
-                    Text(finding.description!!, style = MaterialTheme.typography.bodySmall,
+                val findingDescription = finding.description
+                if (!findingDescription.isNullOrBlank()) {
+                    Text(findingDescription, style = MaterialTheme.typography.bodySmall,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -2287,10 +2541,18 @@ private fun PriorSessionRow(session: LeroySessionSummary) {
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
-            if (!session.conclusion.isNullOrBlank()) {
+            // session.conclusion from the backend is often a JSON blob
+            // (conclusion_json column). Strip it before displaying — show
+            // pathTaken instead, which is always a human-readable string.
+            val conclusionDisplay = session.conclusion
+                ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") }
+                ?.take(200)
+                ?.let { it + if (session.conclusion.length > 200) "…" else "" }
+                ?: session.pathTaken?.replaceFirstChar { it.uppercaseChar() }
+            if (!conclusionDisplay.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    session.conclusion.take(200) + if (session.conclusion.length > 200) "…" else "",
+                    conclusionDisplay,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                     maxLines = 3,
@@ -2316,8 +2578,19 @@ private fun ActivityRow(change: String, reason: String) {
     }
 }
 
+/** True when [text] looks like a raw JSON blob the user should never see. */
+private fun String.isRawJsonBlob(): Boolean {
+    val t = trimStart()
+    return (t.startsWith("{") || t.startsWith("[")) && length > 50
+}
+
 @Composable
 private fun ConversationRow(entry: ConversationEntry) {
+    // Ultimate safety net: if the text is a raw JSON blob that slipped through
+    // all earlier filters, suppress the row entirely rather than show the user
+    // a wall of curly-brace noise.
+    if (entry.text.isRawJsonBlob()) return
+
     val isUserMessage = entry.text.startsWith("You: ")
     val icon = when {
         isUserMessage -> Icons.Filled.Person

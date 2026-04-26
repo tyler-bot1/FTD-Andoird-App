@@ -73,6 +73,58 @@ class DiagnosticRepository @Inject constructor(
             .filter { it.repairActions.isNotEmpty() }
     }
 
+    /**
+     * Aggregate DTC codes observed in past sessions for this VIN, newest-first,
+     * de-duplicated by code (keeping the most recent occurrence per code).
+     *
+     * "Past" here means any session for this VIN — active or complete. We read
+     * every reading's `dtcCodesJson` and pick the latest timestamp per code.
+     *
+     * This is the source of truth for the DTC screen's "Previously Seen" list:
+     * the caller is expected to exclude anything currently in the live ECU scan
+     * so we only surface codes that have cleared themselves.
+     */
+    fun getPastDtcCodesByVin(vin: String): List<com.fullthrottlediag.app.feature.dtc.HistoricalDtc> {
+        if (vin.isBlank()) return emptyList()
+        val sessions = sessionDao.getByVinSync(vin)
+        if (sessions.isEmpty()) return emptyList()
+
+        val stringListSerializer = ListSerializer(String.serializer())
+        val latestByCode = mutableMapOf<String, com.fullthrottlediag.app.feature.dtc.HistoricalDtc>()
+
+        sessions.forEach { session ->
+            val readings = readingDao.getForSessionSync(session.id)
+            readings.forEach { reading ->
+                val codes = try {
+                    json.decodeFromString(stringListSerializer, reading.dtcCodesJson)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                codes.forEach { raw ->
+                    val code = raw.trim().uppercase()
+                    if (code.isBlank()) return@forEach
+                    val existing = latestByCode[code]
+                    val thisTs = reading.timestamp
+                    if (existing == null || isLater(thisTs, existing.lastSeenAt)) {
+                        latestByCode[code] = com.fullthrottlediag.app.feature.dtc.HistoricalDtc(
+                            code = code,
+                            lastSeenAt = thisTs,
+                            lastSeenSessionId = session.id,
+                        )
+                    }
+                }
+            }
+        }
+
+        return latestByCode.values.sortedByDescending { it.lastSeenAt ?: "" }
+    }
+
+    private fun isLater(a: String?, b: String?): Boolean {
+        if (a == null) return false
+        if (b == null) return true
+        return a > b
+    }
+
     suspend fun updateLeroyRunId(sessionId: Int, leroyRunId: String) {
         sessionDao.updateLeroyRunId(sessionId, leroyRunId)
     }
@@ -86,6 +138,14 @@ class DiagnosticRepository @Inject constructor(
             val response = api.getSessions()
             if (response.isSuccessful) {
                 val sessions = response.body()!!
+                val serverIds = sessions.map { it.id }
+                if (serverIds.isEmpty()) {
+                    readingDao.deleteAll()
+                    sessionDao.deleteAll()
+                } else {
+                    readingDao.deleteNotInSessions(serverIds)
+                    sessionDao.deleteNotIn(serverIds)
+                }
                 sessionDao.upsertAll(sessions.map { it.toEntity() })
                 Timber.tag("Diag").i("synced ${sessions.size} sessions")
                 FtdResult.Success(sessions)
@@ -139,9 +199,14 @@ class DiagnosticRepository @Inject constructor(
     suspend fun getSession(id: Int): FtdResult<DiagnosticSession> {
         if (MockObdConfig.enabled) {
             val cached = sessionDao.getById(id)
-                ?: return FtdResult.Error("Mock: session $id not found locally")
-            val readings = readingDao.getForSession(id).map { it.toDomain() }
-            return FtdResult.Success(cached.toDomain().copy(readings = readings))
+            // If the cached session has aiSummary already, serve it immediately from
+            // the local DB (no network needed). If aiSummary is missing, fall through
+            // to the network fetch so the Leroy screen can reconstruct the analysis.
+            if (cached != null && !cached.aiSummary.isNullOrBlank()) {
+                val readings = readingDao.getForSession(id).map { it.toDomain() }
+                return FtdResult.Success(cached.toDomain().copy(readings = readings))
+            }
+            // cached is null or has no aiSummary — fall through to network
         }
         return try {
             val response = api.getSession(id)

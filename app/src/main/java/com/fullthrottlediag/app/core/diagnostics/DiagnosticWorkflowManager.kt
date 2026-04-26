@@ -45,6 +45,17 @@ class DiagnosticWorkflowManager @Inject constructor(
     private val _baselineScan = MutableStateFlow<BaselineScanSnapshot?>(null)
     val baselineScan: StateFlow<BaselineScanSnapshot?> = _baselineScan.asStateFlow()
 
+    /**
+     * Sticky identified-vehicle snapshot. Set the moment the workflow enters
+     * [WorkflowState.VehicleIdentified] (either via VIN auto-decode or manual
+     * confirm) and held for the lifetime of the session — including through
+     * `SessionCreated`, `InitialScanRunning`, `LiveDataActive`, `Paused`, etc.
+     * UI screens (DTC, Live Data, Hub) read this for the "YYYY MAKE MODEL"
+     * header so it stays visible regardless of which workflow phase you're in.
+     */
+    private val _identifiedVehicle = MutableStateFlow<IdentifiedVehicle?>(null)
+    val identifiedVehicle: StateFlow<IdentifiedVehicle?> = _identifiedVehicle.asStateFlow()
+
     private var lastAdapterAddress: String? = null
     private var lastVin: String? = null
     private var sessionStartMs: Long = 0L
@@ -108,6 +119,12 @@ class DiagnosticWorkflowManager @Inject constructor(
                     is WorkflowState.LeroyActive,
                     is WorkflowState.InitialScanRunning -> {
                         val sid = current.sessionId ?: return
+                        if (obdService.consumeUserRequestedDisconnect()) {
+                            reconnectJob?.cancel()
+                            Timber.tag(TAG).i("User-requested adapter disconnect, moving session $sid to review")
+                            _state.value = WorkflowState.SessionReview(sid)
+                            return
+                        }
                         _state.value = WorkflowState.Paused(sid, PauseReason.BT_LOST)
                         lastAdapterAddress?.let { startReconnectLoop(sid) }
                     }
@@ -125,36 +142,47 @@ class DiagnosticWorkflowManager @Inject constructor(
     private suspend fun identifyVehicle() {
         val addr = obdService.connectedAdapterAddress.value ?: ""
         lastAdapterAddress = addr
+
+        _state.value = WorkflowState.VehiclePowerDetected(addr, null, ConnectingPhase.READING_VIN)
         Timber.tag(TAG).i("Attempting VIN read via OBD...")
         val vin = obdService.readVin()
 
-        if (vin != null) {
-            lastVin = vin
-            val decoded = vinRepo.decodeVin(vin)
-            val make: String
-            val model: String
-            val year: Int
-            if (decoded is FtdResult.Success) {
-                val d = decoded.data
-                make  = d.make ?: "Unknown"
-                model = d.model ?: "Unknown"
-                year  = d.modelYear?.toIntOrNull() ?: 0
-                Timber.tag(TAG).i("Vehicle identified: ${d.modelYear} $make $model (make=${d.make} model=${d.model})")
-            } else {
-                make  = "Unknown"
-                model = "Unknown"
-                year  = 0
-                val errMsg = if (decoded is FtdResult.Error) decoded.message else "unknown"
-                Timber.tag(TAG).w("VIN decode failed: $errMsg — proceeding with VIN-only session")
-            }
-            _state.value = WorkflowState.VehicleIdentified(
-                vin = vin, make = make, model = model, year = year, adapterAddress = addr,
-            )
-            autoCreateSession()
-        } else {
+        if (vin == null) {
             Timber.tag(TAG).i("VIN not available via OBD, prompting manual selection")
             _state.value = WorkflowState.ManualVehicleSelection(addr)
+            return
         }
+
+        _state.value = WorkflowState.VehiclePowerDetected(addr, null, ConnectingPhase.DECODING_VIN)
+        Timber.tag(TAG).i("VIN read OK (***${vin.takeLast(4)}), decoding via backend...")
+        lastVin = vin
+        val decoded = vinRepo.decodeVin(vin)
+        if (decoded !is FtdResult.Success) {
+            val errMsg = if (decoded is FtdResult.Error) decoded.message else "unknown"
+            Timber.tag(TAG).w("VIN decode failed ($errMsg) — falling back to manual selection (vin=***${vin.takeLast(4)})")
+            _state.value = WorkflowState.ManualVehicleSelection(addr)
+            return
+        }
+
+        val d = decoded.data
+        val make = d.make?.takeIf { it.isNotBlank() }
+        val model = d.model?.takeIf { it.isNotBlank() }
+        val year = d.modelYear?.toIntOrNull()?.takeIf { it in 1980..2100 }
+
+        if (make == null || model == null || year == null) {
+            Timber.tag(TAG).w(
+                "VIN decode incomplete (make=${d.make} model=${d.model} year=${d.modelYear}) — falling back to manual selection"
+            )
+            _state.value = WorkflowState.ManualVehicleSelection(addr)
+            return
+        }
+
+        Timber.tag(TAG).i("Vehicle identified: $year $make $model")
+        _identifiedVehicle.value = IdentifiedVehicle(year, make, model, vin)
+        _state.value = WorkflowState.VehicleIdentified(
+            vin = vin, make = make, model = model, year = year, adapterAddress = addr,
+        )
+        autoCreateSession()
     }
 
     /**
@@ -163,12 +191,28 @@ class DiagnosticWorkflowManager @Inject constructor(
     fun confirmVehicle(make: String, model: String, year: Int, vin: String?) {
         val addr = lastAdapterAddress ?: ""
         lastVin = vin
+        _identifiedVehicle.value = IdentifiedVehicle(year, make, model, vin)
         _state.value = WorkflowState.VehicleIdentified(vin, make, model, year, addr)
         scope.launch { autoCreateSession() }
     }
 
     private suspend fun autoCreateSession() {
         val identified = _state.value as? WorkflowState.VehicleIdentified ?: return
+
+        // Guard against submitting placeholders that the backend rejects with 400.
+        // (vehicleYear must be > 0 — backend uses `!vehicleYear` which treats 0 as missing.)
+        if (
+            identified.year <= 0 ||
+            identified.make.isBlank() || identified.make.equals("Unknown", ignoreCase = true) ||
+            identified.model.isBlank() || identified.model.equals("Unknown", ignoreCase = true)
+        ) {
+            Timber.tag(TAG).w(
+                "Refusing to auto-create session with placeholder vehicle (year=${identified.year} make=${identified.make} model=${identified.model}) — routing to manual selection"
+            )
+            _state.value = WorkflowState.ManualVehicleSelection(identified.adapterAddress)
+            return
+        }
+
         Timber.tag(TAG).i("Auto-creating session for ${identified.year} ${identified.make} ${identified.model}")
         val request = CreateSessionRequest(
             title = "${identified.year} ${identified.make} ${identified.model}",
@@ -309,6 +353,7 @@ class DiagnosticWorkflowManager @Inject constructor(
         sessionStartMs = 0L
         lastVin = null
         _baselineScan.value = null
+        _identifiedVehicle.value = null
         _state.value = WorkflowState.Idle
     }
 

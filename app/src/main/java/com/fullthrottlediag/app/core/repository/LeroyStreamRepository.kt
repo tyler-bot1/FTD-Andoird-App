@@ -18,9 +18,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,6 +41,9 @@ import javax.inject.Singleton
  * context lookup still lives on [DiagnosticRepository] because it operates on the
  * shared session/reading cache.
  */
+/** Ephemeral Deepgram access token issued by the Node /voice/deepgram-token route. */
+data class DeepgramTokenResponse(val token: String, val expiresInSec: Int)
+
 @Singleton
 class LeroyStreamRepository @Inject constructor(
     @Named("sse") private val sseHttpClient: OkHttpClient,
@@ -230,6 +235,74 @@ class LeroyStreamRepository @Inject constructor(
         } catch (e: Exception) {
             Timber.tag("API").e(e, "openLeroyStream error leroyId=$leroyId")
             throw e
+        }
+    }
+
+    /**
+     * Submit a technician photo as evidence for an active Leroy investigation.
+     *
+     * The Node backend forwards the image + caption to the Python agent as a
+     * `photo_submission` reply. Leroy will then decide whether to call the
+     * `analyze_photo` vision tool. We DON'T open an SSE stream here — the
+     * existing Leroy stream remains authoritative for event delivery. Caller
+     * should only invoke this while [openLeroyStream] is already live.
+     */
+    suspend fun submitLeroyPhoto(
+        sessionId: Int,
+        leroyId: String,
+        imageBase64: String,
+        mimeType: String = "image/jpeg",
+        caption: String? = null,
+        focus: String? = null,
+    ) {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/diagnostics/sessions/$sessionId/photo"
+        val payload = buildJsonObject {
+            put("leroyId", leroyId)
+            put("imageBase64", imageBase64)
+            put("mimeType", mimeType)
+            if (!caption.isNullOrBlank()) put("caption", caption)
+            if (!focus.isNullOrBlank()) put("focus", focus)
+        }.toString()
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .header("Accept", "application/json")
+            .build()
+        withContext(Dispatchers.IO) {
+            sseHttpClient.newCall(req).execute().use { response ->
+                Timber.tag("API").d("POST /sessions/$sessionId/photo response status=${response.code}")
+                if (!response.isSuccessful) {
+                    throw IOException("Photo upload failed: HTTP ${response.code}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetch a short-lived Deepgram access token from our backend. The Node
+     * proxy calls Deepgram /v1/auth/grant using the server-side root key —
+     * the phone only ever sees a ~60s token it can use to open a direct
+     * WebSocket to Deepgram.
+     */
+    suspend fun getDeepgramToken(): DeepgramTokenResponse {
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+        val url = "$baseUrl/voice/deepgram-token"
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .build()
+        return withContext(Dispatchers.IO) {
+            sseHttpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Deepgram token fetch failed: HTTP ${response.code}")
+                val body = response.body?.string() ?: throw IOException("Empty Deepgram token response")
+                val obj = json.parseToJsonElement(body).jsonObject
+                val token = obj["token"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IOException("No token in Deepgram response")
+                val expires = obj["expiresIn"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 60
+                DeepgramTokenResponse(token = token, expiresInSec = expires)
+            }
         }
     }
 

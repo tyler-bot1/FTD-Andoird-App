@@ -60,6 +60,7 @@ import com.fullthrottlediag.app.core.voice.VoiceCallState
 import com.fullthrottlediag.app.feature.auth.AuthViewModel
 import com.fullthrottlediag.app.ui.components.FtdBottomNavBar
 import com.fullthrottlediag.app.ui.components.FtdGridBackground
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.navigation.FtdNavGraph
 import com.fullthrottlediag.app.ui.navigation.LeroyBannerViewModel
 import com.fullthrottlediag.app.ui.navigation.NavBadgeViewModel
@@ -247,13 +248,12 @@ private fun LeroyActivityBanner(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_leroy),
-                        contentDescription = null,
+                    LeroyPulseBadge(
                         modifier = androidx.compose.ui.Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
+                            .size(20.dp)
                             .alpha(dotAlpha),
+                        size = 20.dp,
+                        showWordmark = false,
                     )
                     Spacer(androidx.compose.ui.Modifier.width(8.dp))
                     Text(
@@ -312,10 +312,10 @@ private fun VoiceCallBanner(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_leroy),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp).clip(CircleShape),
+                LeroyPulseBadge(
+                    modifier = Modifier.size(22.dp),
+                    size = 22.dp,
+                    showWordmark = false,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(

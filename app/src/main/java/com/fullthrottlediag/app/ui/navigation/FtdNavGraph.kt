@@ -22,6 +22,7 @@ import com.fullthrottlediag.app.feature.live.LiveDataScreen
 import com.fullthrottlediag.app.feature.procedures.ProcedureDetailScreen
 import com.fullthrottlediag.app.feature.procedures.ProcedureRunScreen
 import com.fullthrottlediag.app.feature.procedures.ProceduresScreen
+import com.fullthrottlediag.app.feature.readiness.ReadinessMonitorScreen
 import com.fullthrottlediag.app.feature.sessions.NewSessionScreen
 import com.fullthrottlediag.app.feature.sessions.SessionDetailScreen
 import com.fullthrottlediag.app.feature.sessions.SessionsScreen
@@ -30,6 +31,8 @@ import com.fullthrottlediag.app.feature.hub.DiagnosticHubScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyChatScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyHubScreen
 import com.fullthrottlediag.app.feature.leroy.LeroyScreen
+import com.fullthrottlediag.app.feature.network.VehicleNetworkScreen
+import com.fullthrottlediag.app.feature.procedures.BidirControlScreen
 import com.fullthrottlediag.app.feature.shop.NewRepairOrderScreen
 import com.fullthrottlediag.app.feature.shop.RepairOrderDetailScreen
 import com.fullthrottlediag.app.feature.shop.WorkflowBoardScreen
@@ -58,13 +61,13 @@ fun FtdNavGraph(
             val user by authVm.currentUser.collectAsState()
             LoginScreen(
                 onLoginSuccess = {
-                    // Subscription admins have shopId=null and no shop-scoped UI.
-                    // Soft-block them with a "use the web dashboard" screen rather
-                    // than land them on Dashboard/Hub with greyed-out controls.
-                    // See docs/identity-contract.md §6.
+                    // Mirror the cold-start landing logic in MainActivity: shop
+                    // users go to Dashboard ("Home"), scanner-only goes to the
+                    // Diagnostic Hub. The Workflow Board is one tap away on the
+                    // bottom nav for shop users who specifically want it.
                     val landing = when {
                         user?.isSubscriptionAdmin == true -> Screen.SubscriptionAdminBlock.route
-                        user?.shopFeatures?.shop_enabled == true -> Screen.WorkflowBoard.route
+                        user?.shopFeatures?.shop_enabled == true -> Screen.Dashboard.route
                         else -> Screen.DiagnosticHub.route
                     }
                     navController.navigate(landing) {
@@ -123,13 +126,24 @@ fun FtdNavGraph(
 
         composable(
             route = Screen.Leroy.route,
-            arguments = listOf(navArgument("sessionId") { type = NavType.IntType }),
+            arguments = listOf(
+                navArgument("sessionId") { type = NavType.IntType },
+                navArgument("leroyId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
         ) {
             LeroyScreen(
                 onBack = { navController.popBackStack() },
                 onNavigateToEstimate = { roId -> navController.navigate(Screen.EstimateEditor.forRo(roId)) },
                 onNavigateToInvoice = { roId -> navController.navigate(Screen.InvoiceDetail.forRo(roId)) },
                 onNavigateToInspection = { roId -> navController.navigate(Screen.InspectionDetail.withRoId(roId)) },
+                onOpenGraphGroup = { groupKey ->
+                    com.fullthrottlediag.app.feature.hub.PendingGraphGroupBus.request(groupKey)
+                    navController.navigate(Screen.LiveData.route)
+                },
             )
         }
 
@@ -161,6 +175,7 @@ fun FtdNavGraph(
                 onNavigateToAiAnalysis = { id -> navController.navigate(Screen.Leroy.withId(id)) },
                 onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
                 onNavigateToCodes = { navController.navigate(Screen.DtcLookup.route) },
+                onNavigateToNetwork = { navController.navigate(Screen.VehicleNetwork.route) },
             )
         }
 
@@ -181,6 +196,27 @@ fun FtdNavGraph(
         composable(Screen.DtcLookup.route) {
             DtcScreen(
                 onOpenLiveData = { navController.navigate(Screen.LiveData.route) },
+                onBack = if (navController.previousBackStackEntry != null) {
+                    { navController.popBackStack() }
+                } else null,
+            )
+        }
+
+        composable(Screen.ReadinessMonitors.route) {
+            ReadinessMonitorScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Screen.VehicleNetwork.route) {
+            VehicleNetworkScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Screen.BidirControls.route) {
+            BidirControlScreen(
+                onBack = { navController.popBackStack() },
             )
         }
 
@@ -222,7 +258,9 @@ fun FtdNavGraph(
                     val route = if (leroyId != null) Screen.LeroyChat.resume(leroyId) else Screen.LeroyChat.noSession()
                     navController.navigate(route)
                 },
-                onOpenDiagnosis = { sessionId -> navController.navigate(Screen.Leroy.withId(sessionId)) },
+                onOpenDiagnosis = { sessionId, leroyId ->
+                    navController.navigate(Screen.Leroy.review(sessionId, leroyId))
+                },
             )
         }
 
@@ -236,6 +274,8 @@ fun FtdNavGraph(
                 onNavigateToDtcLookup = { navController.navigate(Screen.DtcLookup.route) },
                 onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
                 onNavigateToProcedures = { navController.navigate(Screen.Procedures.forVin()) },
+                onNavigateToReadiness = { navController.navigate(Screen.ReadinessMonitors.route) },
+                onNavigateToBidirControls = { navController.navigate(Screen.BidirControls.route) },
             )
         }
 

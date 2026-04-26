@@ -91,10 +91,12 @@ import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.CommonRepairActions
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.OutcomeStructured
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.ui.components.ChartSeries
 import com.fullthrottlediag.app.ui.components.FtdLineChart
 import com.fullthrottlediag.app.ui.components.FtdMarkdown
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.components.ObdConnectionBar
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdNumericStyle
@@ -185,17 +187,17 @@ fun SessionDetailScreen(
         onDispose { viewModel.stopRecording() }
     }
 
-    if (showDeleteConfirm && session != null) {
+    val sessionForDelete = session
+    if (showDeleteConfirm && sessionForDelete != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete session?") },
-            text = { Text("This removes \"${session!!.title}\" and its readings. This cannot be undone.") },
+            text = { Text("This removes \"${sessionForDelete.title}\" and its readings. This cannot be undone.") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showDeleteConfirm = false
-                        val sid = session!!.id
-                        viewModel.deleteSession(sid) { ok -> if (ok) onBack() }
+                        viewModel.deleteSession(sessionForDelete.id) { ok -> if (ok) onBack() }
                     },
                 ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
@@ -246,7 +248,7 @@ fun SessionDetailScreen(
                     }
                 }
                 session != null -> {
-                    val s = session!!
+                    val s = session ?: return@Box
                     val canAiAnalyze = s.readings.isNotEmpty()
                     val isActive = s.status != "complete"
                     var visibleReadingCount by remember { mutableIntStateOf(5) }
@@ -340,10 +342,10 @@ fun SessionDetailScreen(
                                         enabled = canAiAnalyze,
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Image(
-                                            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp).clip(CircleShape),
+                                        LeroyPulseBadge(
+                                            modifier = Modifier.size(20.dp),
+                                            size = 20.dp,
+                                            showWordmark = false,
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(if (hasAiAnalysis) "Continue with Leroy" else "Analyze with Leroy")
@@ -477,10 +479,11 @@ fun SessionDetailScreen(
                             }
                         }
 
-                        if (!s.aiSummary.isNullOrBlank()) {
+                        val aiSummaryValue = s.aiSummary
+                        if (!aiSummaryValue.isNullOrBlank()) {
                             item {
                                 AiAnalysisSummaryCard(
-                                    aiSummary = s.aiSummary!!,
+                                    aiSummary = aiSummaryValue,
                                     onContinue = onAiAnalyze,
                                 )
                             }
@@ -519,15 +522,66 @@ fun SessionDetailScreen(
         }
     }
 
-    if (showOutcomeSheet && session != null) {
+    val sessionForOutcome = session
+    if (showOutcomeSheet && sessionForOutcome != null) {
+        // Extract likely-cause candidates from the latest AI summary. This is a
+        // best-effort heuristic until structured Leroy conclusions are hoisted
+        // into the session detail viewmodel — we grab the first handful of
+        // bullet-like lines below a "likely causes" header. Empty list is OK:
+        // the sheet still lets the tech type a free-form confirmed cause.
+        val aiLikelyCauses = remember(sessionForOutcome.aiSummary) {
+            extractLikelyCauseLabels(sessionForOutcome.aiSummary)
+        }
         SessionOutcomeSheet(
             onDismiss = { showOutcomeSheet = false },
+            aiLikelyCauses = aiLikelyCauses,
             onSubmit = { request ->
                 showOutcomeSheet = false
-                viewModel.submitOutcome(session!!.id, request)
+                viewModel.submitOutcome(sessionForOutcome.id, request)
             },
         )
     }
+}
+
+/**
+ * Heuristic extraction of candidate cause labels from the AI summary markdown.
+ * Looks for lines under a "likely causes" / "probable causes" heading and
+ * pulls the bullet text. Returns at most 5 entries, deduplicated.
+ */
+private fun extractLikelyCauseLabels(aiSummary: String?): List<String> {
+    if (aiSummary.isNullOrBlank()) return emptyList()
+    val lines = aiSummary.lines()
+    val headerIdx = lines.indexOfFirst { line ->
+        val lower = line.lowercase()
+        ("likely cause" in lower || "probable cause" in lower) && line.trimEnd().endsWith(":") ||
+            lower.startsWith("#") && ("likely cause" in lower || "probable cause" in lower)
+    }
+    val start = if (headerIdx >= 0) headerIdx + 1 else 0
+    val candidates = mutableListOf<String>()
+    for (i in start until lines.size) {
+        val raw = lines[i].trim()
+        if (raw.isEmpty()) {
+            if (candidates.isNotEmpty()) break else continue
+        }
+        val bullet = when {
+            raw.startsWith("- ") -> raw.removePrefix("- ")
+            raw.startsWith("* ") -> raw.removePrefix("* ")
+            raw.startsWith("• ") -> raw.removePrefix("• ")
+            raw.firstOrNull()?.isDigit() == true && raw.contains(". ") -> raw.substringAfter(". ")
+            else -> continue
+        }
+        val cleaned = bullet
+            .substringBefore(" —")
+            .substringBefore(" - ")
+            .substringBefore(": ")
+            .trim()
+            .take(80)
+        if (cleaned.isNotEmpty() && cleaned !in candidates) {
+            candidates.add(cleaned)
+            if (candidates.size >= 5) break
+        }
+    }
+    return candidates
 }
 
 @Composable
@@ -860,10 +914,10 @@ private fun AiAnalysisSummaryCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp).clip(CircleShape),
+                LeroyPulseBadge(
+                    modifier = Modifier.size(24.dp),
+                    size = 24.dp,
+                    showWordmark = false,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -886,10 +940,10 @@ private fun AiAnalysisSummaryCard(
                 modifier = Modifier.fillMaxWidth(),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
             ) {
-                Image(
-                    painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp).clip(CircleShape),
+                LeroyPulseBadge(
+                    modifier = Modifier.size(20.dp),
+                    size = 20.dp,
+                    showWordmark = false,
                 )
                 Spacer(Modifier.width(6.dp))
                 Text("Continue Diagnosis with Leroy")
@@ -902,12 +956,17 @@ private fun AiAnalysisSummaryCard(
 @Composable
 private fun SessionOutcomeSheet(
     onDismiss: () -> Unit,
+    aiLikelyCauses: List<String> = emptyList(),
     onSubmit: (SessionOutcomeRequest) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectedActions = remember { mutableListOf<String>().toMutableStateList() }
     var resolved by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf("") }
+    // Cause-confirmation state. `selectedCauseIdx` is the tapped AI cause index
+    // (or -1 = none / "Other"). `customCause` is used for the free-text fallback.
+    var selectedCauseIdx by remember { mutableIntStateOf(if (aiLikelyCauses.isEmpty()) -1 else Int.MIN_VALUE) }
+    var customCause by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -930,6 +989,46 @@ private fun SessionOutcomeSheet(
                 style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
             )
             Spacer(Modifier.height(16.dp))
+
+            // ── Cause confirmation ──────────────────────────────────────────
+            // Shown only when the AI surfaced probable causes. The tech's tap
+            // tells us which (if any) of the AI's hypotheses was correct —
+            // this is the core signal that will train shop-level intelligence.
+            if (aiLikelyCauses.isNotEmpty()) {
+                Text("Which cause was confirmed?", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    aiLikelyCauses.forEachIndexed { idx, cause ->
+                        FilterChip(
+                            selected = selectedCauseIdx == idx,
+                            onClick = { selectedCauseIdx = idx },
+                            label = { Text(cause, style = MaterialTheme.typography.bodySmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                        )
+                    }
+                    FilterChip(
+                        selected = selectedCauseIdx == -1,
+                        onClick = { selectedCauseIdx = -1 },
+                        label = { Text("Other / none of these", style = MaterialTheme.typography.bodySmall) },
+                    )
+                }
+                if (selectedCauseIdx == -1) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customCause,
+                        onValueChange = { customCause = it },
+                        label = { Text("Actual cause (optional)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
 
             Text("Repair actions", style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.height(8.dp))
@@ -974,11 +1073,31 @@ private fun SessionOutcomeSheet(
             Spacer(Modifier.height(24.dp))
             Button(
                 onClick = {
+                    val (confirmedCause, aiCauseCorrect, aiCauseRank) = when {
+                        selectedCauseIdx >= 0 && selectedCauseIdx < aiLikelyCauses.size ->
+                            Triple(aiLikelyCauses[selectedCauseIdx], true, selectedCauseIdx + 1)
+                        selectedCauseIdx == -1 && customCause.isNotBlank() ->
+                            Triple(customCause.trim(), false, null)
+                        selectedCauseIdx == -1 && aiLikelyCauses.isNotEmpty() ->
+                            Triple<String?, Boolean?, Int?>(null, false, null)
+                        else ->
+                            Triple<String?, Boolean?, Int?>(null, null, null)
+                    }
+                    val structured = if (confirmedCause != null || aiCauseCorrect != null) {
+                        OutcomeStructured(
+                            aiCauseCorrect = aiCauseCorrect,
+                            aiCauseRank = aiCauseRank,
+                            partsReplaced = selectedActions.toList().ifEmpty { null },
+                        )
+                    } else null
                     onSubmit(
                         SessionOutcomeRequest(
                             repairActions = selectedActions.toList(),
                             resolved = resolved,
                             notes = notes.ifBlank { null },
+                            confirmedCause = confirmedCause,
+                            aiCauseCorrect = aiCauseCorrect,
+                            outcomeStructured = structured,
                         ),
                     )
                 },

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdAmberBorder
 import com.fullthrottlediag.app.ui.theme.FtdBorder
@@ -231,14 +232,14 @@ fun DashboardScreen(
                     EmptyActiveSessionsCard(onNewSession = onNavigateToNewSession)
                 }
             } else {
-                val recentSessions = sessions.take(10)
+                val recentSessions = sessions.take(5)
                 items(recentSessions) { session ->
                     RecentSessionRow(
                         session = session,
                         onClick = { onSessionClick(session.id) },
                     )
                 }
-                if (sessions.size > 10) {
+                if (sessions.size > 5) {
                     item {
                         TextButton(
                             onClick = onNavigateToSessions,
@@ -399,10 +400,11 @@ private fun RecentSessionRow(session: DiagnosticSession, onClick: () -> Unit) {
                     )
                 }
                 if (hasLeroy) {
-                    Image(
-                        painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
+                    LeroyPulseBadge(
+                        modifier = Modifier.size(22.dp),
+                        size = 22.dp,
+                        showWordmark = false,
                         contentDescription = "Analyzed by Leroy",
-                        modifier = Modifier.size(20.dp).clip(CircleShape),
                     )
                 }
             }

@@ -83,8 +83,12 @@ import androidx.compose.ui.platform.LocalContext
 import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.diagnostics.BaselineScanSnapshot
+import com.fullthrottlediag.app.core.diagnostics.ConnectingPhase
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
+import com.fullthrottlediag.app.feature.vinscan.VinScanScreen
+import com.fullthrottlediag.app.ui.components.KeepScreenOn
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.components.MockDataBanner
 import timber.log.Timber
 import com.fullthrottlediag.app.ui.theme.FtdAmber
@@ -167,16 +171,10 @@ fun DiagnosticHubScreen(
         }
     }
 
-    var hasAutoNavigated by remember { mutableStateOf(false) }
-    LaunchedEffect(state) {
-        if (!hasAutoNavigated && state is WorkflowState.LiveDataActive && (state as WorkflowState.LiveDataActive).readingCount == 0) {
-            hasAutoNavigated = true
-            onNavigateToLiveData()
-        }
-        if (state is WorkflowState.Idle) {
-            hasAutoNavigated = false
-        }
-    }
+    var showVinScan by remember { mutableStateOf(false) }
+
+    val isSessionActive = state.sessionId != null
+    if (isSessionActive) KeepScreenOn()
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -217,11 +215,29 @@ fun DiagnosticHubScreen(
                             errorMessage = permissionHint ?: lastConnectError,
                         )
                         is WorkflowState.AdapterDetected -> AdapterDetectedHubContent(s)
-                        is WorkflowState.VehiclePowerDetected -> VehiclePowerHubContent()
+                        is WorkflowState.VehiclePowerDetected -> VehiclePowerHubContent(s)
                         is WorkflowState.VehicleIdentified -> VehicleIdentifiedHubContent(s)
-                        is WorkflowState.ManualVehicleSelection -> ManualVehicleHubContent(
-                            onConfirm = { make, model, year, vin -> viewModel.confirmVehicle(make, model, year, vin) },
-                        )
+                        is WorkflowState.ManualVehicleSelection -> {
+                            if (showVinScan) {
+                                VinScanScreen(
+                                    onDismiss = { showVinScan = false },
+                                    onApplyVin = { decoded ->
+                                        showVinScan = false
+                                        viewModel.confirmVehicle(
+                                            decoded.make ?: "",
+                                            decoded.model ?: "",
+                                            decoded.modelYear?.toIntOrNull() ?: 0,
+                                            decoded.vin,
+                                        )
+                                    },
+                                )
+                            } else {
+                                ManualVehicleHubContent(
+                                    onConfirm = { make, model, year, vin -> viewModel.confirmVehicle(make, model, year, vin) },
+                                    onScanVin = { showVinScan = true },
+                                )
+                            }
+                        }
                         is WorkflowState.SessionCreated -> SessionCreatedHubContent(s)
                         is WorkflowState.InitialScanRunning -> InitialScanHubContent(
                             state = s,
@@ -323,19 +339,79 @@ private fun DiagnosticEntryHub(
             alertCount = alertCount,
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
 
-        DiagnosticQuickActions(
-            onLiveData = onLiveData,
-            onCodes = onCodes,
-            onAnalyzeNow = onAnalyzeNow,
-            canAnalyze = canAnalyze,
-            hasLeroyAnalysis = hasLeroyAnalysis,
+        Text(
+            "WHAT WOULD YOU LIKE TO DO?",
+            style = FtdHudTileLabel.copy(
+                color = FtdAmber,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+            ),
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LargeActionCard(
+                icon = Icons.Filled.Speed,
+                label = "Live Data",
+                subtitle = "Stream real-time PIDs",
+                onClick = onLiveData,
+                modifier = Modifier.weight(1f),
+            )
+            LargeActionCard(
+                icon = Icons.Filled.BugReport,
+                label = "Codes",
+                subtitle = "Scan modules for DTCs",
+                onClick = onCodes,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         HealthSummaryCard(baseline = baseline)
+
+        Spacer(Modifier.height(16.dp))
+
+        if (hasLeroyAnalysis) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = FtdSuccess.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LeroyPulseBadge(
+                        modifier = Modifier.size(20.dp),
+                        size = 20.dp,
+                        showWordmark = false,
+                    )
+                    Text(
+                        "Analyzed by Leroy",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = FtdSuccess,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        LeroyAnalyzeButton(
+            hasLeroyAnalysis = hasLeroyAnalysis,
+            canAnalyze = canAnalyze,
+            onClick = onAnalyzeNow,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Spacer(Modifier.height(16.dp))
 
@@ -359,6 +435,51 @@ private fun DiagnosticEntryHub(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun LargeActionCard(
+    icon: ImageVector,
+    label: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        onClick = onClick,
+        modifier = modifier.height(140.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, FtdOrange.copy(alpha = 0.4f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = FtdOrange,
+                modifier = Modifier.size(44.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = FtdGray100,
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                subtitle,
+                style = FtdHudTileLabel.copy(color = FtdGray400),
+            )
+        }
     }
 }
 
@@ -644,10 +765,10 @@ private fun DiagnosticQuickActions(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Image(
-                        painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp).clip(CircleShape),
+                    LeroyPulseBadge(
+                        modifier = Modifier.size(20.dp),
+                        size = 20.dp,
+                        showWordmark = false,
                     )
                     Text(
                         "Analyzed by Leroy",
@@ -682,10 +803,10 @@ private fun LeroyAnalyzeButton(
         colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
         shape = RoundedCornerShape(10.dp),
     ) {
-        Image(
-            painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-            contentDescription = null,
-            modifier = Modifier.size(24.dp).clip(CircleShape),
+        LeroyPulseBadge(
+            modifier = Modifier.size(28.dp),
+            size = 28.dp,
+            showWordmark = false,
         )
         Spacer(Modifier.width(8.dp))
         Column {
@@ -813,13 +934,50 @@ private fun AdapterDetectedHubContent(state: WorkflowState.AdapterDetected) {
 }
 
 @Composable
-private fun VehiclePowerHubContent() {
+private fun VehiclePowerHubContent(state: WorkflowState.VehiclePowerDetected) {
+    val steps = listOf(
+        ConnectingPhase.HANDSHAKING to "Establishing communication",
+        ConnectingPhase.READING_VIN to "Reading VIN from vehicle",
+        ConnectingPhase.DECODING_VIN to "Decoding VIN",
+    )
+    val currentIdx = steps.indexOfFirst { it.first == state.phase }.coerceAtLeast(0)
+
     CenteredHubColumn {
-        CircularProgressIndicator(modifier = Modifier.size(48.dp), color = FtdOrange)
-        Spacer(Modifier.height(16.dp))
         Text("Vehicle Detected", style = MaterialTheme.typography.headlineSmall.copy(color = FtdGray100))
-        Spacer(Modifier.height(8.dp))
-        Text("Establishing communication…", style = FtdHudTileLabel.copy(color = FtdGray400))
+        Spacer(Modifier.height(16.dp))
+        LinearProgressIndicator(
+            progress = { (currentIdx + 1).toFloat() / steps.size },
+            modifier = Modifier.fillMaxWidth(0.7f),
+            color = FtdOrange,
+        )
+        Spacer(Modifier.height(16.dp))
+        steps.forEachIndexed { idx, (_, label) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                when {
+                    idx < currentIdx -> Icon(
+                        Icons.Filled.CheckCircle, contentDescription = null,
+                        tint = FtdOrange, modifier = Modifier.size(20.dp),
+                    )
+                    idx == currentIdx -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = FtdOrange,
+                    )
+                    else -> Icon(
+                        Icons.Filled.CheckCircle, contentDescription = null,
+                        tint = FtdGray400.copy(alpha = 0.3f), modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    label,
+                    style = FtdHudTileLabel.copy(
+                        color = if (idx <= currentIdx) FtdGray100 else FtdGray400,
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -843,7 +1001,10 @@ private fun VehicleIdentifiedHubContent(state: WorkflowState.VehicleIdentified) 
 }
 
 @Composable
-private fun ManualVehicleHubContent(onConfirm: (String, String, Int, String?) -> Unit) {
+private fun ManualVehicleHubContent(
+    onConfirm: (String, String, Int, String?) -> Unit,
+    onScanVin: () -> Unit = {},
+) {
     var make by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
     var year by remember { mutableIntStateOf(2024) }
@@ -853,7 +1014,17 @@ private fun ManualVehicleHubContent(onConfirm: (String, String, Int, String?) ->
         Text("Enter Vehicle Info", style = MaterialTheme.typography.headlineSmall.copy(color = FtdGray100))
         Spacer(Modifier.height(8.dp))
         Text("VIN could not be read automatically", style = FtdHudTileLabel.copy(color = FtdGray400))
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(
+            onClick = onScanVin,
+            modifier = Modifier.fillMaxWidth(0.8f),
+            border = BorderStroke(1.dp, FtdOrange),
+        ) {
+            Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = FtdOrange, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Scan VIN with Camera", color = FtdOrange)
+        }
+        Spacer(Modifier.height(16.dp))
         OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make") }, modifier = Modifier.fillMaxWidth(0.8f))
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth(0.8f))

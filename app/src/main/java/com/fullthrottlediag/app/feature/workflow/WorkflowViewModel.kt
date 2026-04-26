@@ -159,7 +159,8 @@ class WorkflowViewModel @Inject constructor(
                     val now = System.currentTimeMillis()
                     if (now - lastPostAt >= READING_POST_INTERVAL_MS) {
                         lastPostAt = now
-                        when (diagRepo.addReading(sessionId, frame.toAddReadingRequest())) {
+                        val readiness = baselineScan.value?.readinessMonitors
+                        when (diagRepo.addReading(sessionId, frame.toAddReadingRequest(readiness))) {
                             is FtdResult.Success -> workflowManager.onReadingPosted()
                             is FtdResult.Error -> Timber.tag("Workflow").w("addReading failed")
                             else -> {}

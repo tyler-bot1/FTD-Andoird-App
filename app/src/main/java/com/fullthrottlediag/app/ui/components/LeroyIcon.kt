@@ -1,24 +1,22 @@
 package com.fullthrottlediag.app.ui.components
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.fullthrottlediag.app.R
 
 /**
- * Drop-in replacement for the sparkle/AutoAwesome icon used across the app.
- * Renders the Leroy logo (the app's AI agent brand) at the requested size.
+ * Drop-in replacement for the static Leroy logo used across the app.
  *
- * @param tint When non-null, the logo is rendered as a single-color silhouette —
- *   use this everywhere we previously called `Icon(Icons.Filled.AutoAwesome, tint = ...)`.
- *   When null, the full-color logo is shown (use on splash / hero placements).
+ * Now renders the animated [LeroyPulseBadge] — a live HUD badge with a rotating radar
+ * sweep, pulsing heartbeat trace, and expanding ring. The signature is preserved so
+ * existing call sites don't need changes.
+ *
+ * @param tint Kept for source compatibility with the previous tinted-silhouette variant.
+ *   The pulse badge renders its own palette, so the value is ignored.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun LeroyIcon(
     modifier: Modifier = Modifier,
@@ -26,10 +24,9 @@ fun LeroyIcon(
     tint: Color? = null,
     contentDescription: String? = null,
 ) {
-    Image(
-        painter = painterResource(id = R.drawable.leroy_logo),
+    LeroyPulseBadge(
+        modifier = modifier,
+        size = size,
         contentDescription = contentDescription,
-        modifier = modifier.size(size),
-        colorFilter = tint?.let { ColorFilter.tint(it) },
     )
 }

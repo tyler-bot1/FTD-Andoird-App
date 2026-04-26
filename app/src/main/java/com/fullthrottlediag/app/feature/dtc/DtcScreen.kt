@@ -31,10 +31,14 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -52,12 +57,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -128,13 +138,23 @@ fun DtcScreen(
 
     var expandedCode by remember { mutableStateOf<String?>(null) }
 
-    val allEntries = remember(dtcFromVehicle) {
+    var selectedModule by remember { mutableStateOf<String?>(null) }
+    var showModuleSheet by remember { mutableStateOf(true) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetScope = rememberCoroutineScope()
+
+    val groupedAll = remember(dtcFromVehicle) {
         val entries = mutableListOf<DtcEntry>()
         dtcFromVehicle.stored.forEach { entries.add(DtcEntry(it, "STORED", FtdError)) }
         dtcFromVehicle.pending.forEach { entries.add(DtcEntry(it, "PENDING", FtdWarning)) }
         dtcFromVehicle.permanent.forEach { entries.add(DtcEntry(it, "PERMANENT", FtdError)) }
         entries.groupBy { classifyModule(it.code) }
             .toSortedMap(compareBy { listOf("Powertrain", "Body", "Chassis", "Network", "Other").indexOf(it) })
+    }
+
+    val allEntries = remember(groupedAll, selectedModule) {
+        if (selectedModule == null) groupedAll
+        else groupedAll.filterKeys { it == selectedModule }
     }
 
     Scaffold(
@@ -145,6 +165,15 @@ fun DtcScreen(
                     Column {
                         Text("Codes", fontWeight = FontWeight.Bold, color = FtdGray100)
                         Text("FAULT CODE ANALYSIS", style = FtdHudTileLabel.copy(color = FtdGray400))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showModuleSheet = true }) {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = "Choose modules",
+                            tint = FtdOrange,
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -168,6 +197,16 @@ fun DtcScreen(
                     connected = connected,
                     btState = btState,
                     onOpenLiveData = onOpenLiveData,
+                )
+            }
+
+            // Module filter chip
+            item {
+                Spacer(Modifier.height(8.dp))
+                ModuleFilterChip(
+                    selectedModule = selectedModule,
+                    onClick = { showModuleSheet = true },
+                    onClear = { selectedModule = null },
                 )
             }
 
@@ -337,9 +376,173 @@ fun DtcScreen(
             }
         }
     }
+
+    if (showModuleSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showModuleSheet = false },
+            sheetState = sheetState,
+            containerColor = FtdGray950,
+        ) {
+            ModuleSelectionSheet(
+                selectedModule = selectedModule,
+                onSelect = { module ->
+                    selectedModule = module
+                    sheetScope.launch {
+                        sheetState.hide()
+                    }.invokeOnCompletion {
+                        if (!sheetState.isVisible) showModuleSheet = false
+                    }
+                },
+            )
+        }
+    }
 }
 
 // ─── Components ──────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModuleFilterChip(
+    selectedModule: String?,
+    onClick: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val label = selectedModule?.let { "Module: ${it.uppercase()}" } ?: "All Modules"
+    val color = selectedModule?.let { MODULE_COLORS[it] ?: FtdOrange } ?: FtdOrange
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AssistChip(
+            onClick = onClick,
+            label = {
+                Text(
+                    label,
+                    style = FtdHudTileLabel.copy(
+                        color = color,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                    ),
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    Icons.Filled.FilterAlt,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = FtdCardBg,
+            ),
+            border = AssistChipDefaults.assistChipBorder(
+                enabled = true,
+                borderColor = color.copy(alpha = 0.5f),
+            ),
+        )
+        if (selectedModule != null) {
+            TextButton(onClick = onClear) {
+                Text(
+                    "Show All",
+                    style = MaterialTheme.typography.labelSmall.copy(color = FtdOrange),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModuleSelectionSheet(
+    selectedModule: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val modules: List<Triple<String?, String, ImageVector>> = listOf(
+        Triple(null, "Scan All Modules", Icons.Filled.BugReport),
+        Triple("Powertrain", "Powertrain (P codes)", Icons.Filled.Settings),
+        Triple("Body", "Body (B codes)", Icons.Filled.DirectionsCar),
+        Triple("Chassis", "Chassis (C codes)", Icons.Filled.Build),
+        Triple("Network", "Network (U codes)", Icons.Filled.Cable),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            "SELECT MODULES TO SCAN",
+            style = FtdHudTileLabel.copy(
+                color = FtdAmber,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+            ),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Choose which control modules to display fault codes from.",
+            style = MaterialTheme.typography.bodySmall.copy(color = FtdGray400),
+        )
+        Spacer(Modifier.height(12.dp))
+
+        modules.forEach { (key, label, icon) ->
+            val isSelected = selectedModule == key
+            val tint = key?.let { MODULE_COLORS[it] ?: FtdOrange } ?: FtdOrange
+            Card(
+                onClick = { onSelect(key) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) FtdOrange.copy(alpha = 0.12f) else FtdCardBg,
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (isSelected) FtdOrange else FtdBorder,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Text(
+                        label,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = FtdGray100,
+                        ),
+                    )
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = FtdGray400,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Note: Standard OBD-II returns all DTCs in one scan. Module selection filters which results are displayed.",
+            style = FtdHudTileLabel.copy(color = FtdGray400),
+        )
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+// ─── Existing components ─────────────────────────────────────────────────────
 
 @Composable
 private fun ConnectionStatusRow(

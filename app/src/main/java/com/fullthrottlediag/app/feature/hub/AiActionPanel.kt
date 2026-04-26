@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
@@ -177,8 +178,8 @@ private fun ActionButtonRow(
             Spacer(Modifier.width(6.dp))
             Text("Analyzing…", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold))
         } else {
-            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
+            LeroyPulseBadge(modifier = Modifier.size(20.dp), size = 20.dp, showWordmark = false)
+            Spacer(Modifier.width(6.dp))
             Text("Analyze with Leroy", style = FtdHudTileLabel.copy(color = FtdGray100, fontWeight = FontWeight.Bold, fontSize = 11.sp))
         }
     }
@@ -203,7 +204,7 @@ private fun ResultCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Bolt, contentDescription = null, tint = FtdOrange, modifier = Modifier.size(14.dp))
+                LeroyPulseBadge(modifier = Modifier.size(18.dp), size = 18.dp, showWordmark = false)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     "Leroy's Diagnosis",

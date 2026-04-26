@@ -176,24 +176,214 @@ object MockObdFrameSource {
         throttle: Double, maf: Double, o2: Double, stft: Double, ltft: Double,
         load: Double, fuelPressure: Double, voltage: Double, timing: Double,
         dtcs: List<String>,
-    ) = ObdFrame(
-        rpm          = rpm.round(0),
-        speed        = speed.round(1),
-        coolantTemp  = coolant.round(1),
-        intakeTemp   = intake.round(1),
-        throttlePos  = throttle.round(1),
-        mafRate      = maf.round(2),
-        o2Voltage    = o2.round(3),
-        fuelTrim     = stft.round(2),
-        engineLoad   = load.round(1),
-        fuelPressure = fuelPressure.round(1),
-        voltage      = voltage.round(2),
-        ltftBank1    = ltft.round(2),
-        stftBank2    = (stft + sin(System.currentTimeMillis() * 0.0000009) * 0.8).round(2),
-        ltftBank2    = (ltft + sin(System.currentTimeMillis() * 0.00000007) * 0.5).round(2),
-        timingAdvance = timing.round(1),
-        dtcCodes     = dtcs,
-    )
+    ): ObdFrame {
+        val t = tick.get().toDouble() * 0.8
+        val fuelBurnRate = (maf / 14.7) * 3.6  // kg/h rough → approximate L/h
+        val oilOffset = (coolant - 90.0).coerceIn(-10.0, 20.0)
+        val oilTemp = coolant + 2.0 + sin(t * 0.03) * 1.5 + oilOffset * 0.15
+        val ambient = 22.0 + sin(t * 0.01) * 2.5
+        val baro = 101.3 + sin(t * 0.02) * 0.6
+        val fuelLvl = (85.0 - (t * 0.005)).coerceIn(5.0, 100.0)
+        val accel = (throttle * 0.85 + sin(t * 0.4) * 1.2).coerceIn(0.0, 100.0)
+        val egr = when {
+            rpm > 1800 && load > 35 -> 18.0 + sin(t * 0.3) * 4.0
+            rpm > 1200 -> 8.0 + sin(t * 0.25) * 2.5
+            else -> 0.5 + sin(t * 0.1) * 0.4
+        }.coerceIn(0.0, 100.0)
+        val runTimeSec = tick.get().toDouble() * 0.8
+
+        // Derived secondary values — shaped off primary metrics so charts look
+        // plausible without needing a per-scenario custom value. Formulas pick
+        // realistic magnitudes for a healthy modern turbo-gas engine so the
+        // mock UI exercise the full tile grid without screaming "fake".
+        val absLoad = (load * 1.3 + sin(t * 0.2) * 3.0).coerceIn(0.0, 200.0)
+        val railGauge = (fuelPressure * 1.05 + sin(t * 0.3) * 0.8).round(1)
+        val railAbs = (fuelPressure + 101.3).round(1)
+        val fuelRailVac = (fuelPressure * 0.4 + sin(t * 0.4) * 0.3).round(1)
+        val commandedAfr = (14.7 + sin(t * 0.5) * 0.25).round(2)
+        val ethanol = (10.0 + sin(t * 0.02) * 1.5).round(1)
+        val secShortB1 = (stft * 0.4 + sin(t * 0.9) * 0.6).round(2)
+        val secLongB1 = (ltft * 0.3 + sin(t * 0.08) * 0.4).round(2)
+        val secShortB2 = (stft * 0.35 + sin(t * 0.95) * 0.6).round(2)
+        val secLongB2 = (ltft * 0.28 + sin(t * 0.07) * 0.4).round(2)
+        val relAccel = accel * 0.92
+        val relThrottle = throttle * 0.9
+        val absTpsB = throttle + sin(t * 0.3) * 1.0
+        val absTpsC = throttle + sin(t * 0.35) * 1.0
+        val cmdTpsAct = (throttle + sin(t * 0.4) * 0.7).coerceIn(0.0, 100.0)
+        val accelPedalD = accel * 0.98
+        val accelPedalF = accel * 0.96
+        val o2DownB1S2 = (0.6 + sin(t * 0.4) * 0.08).round(3)
+        val o2UpB2S1 = (o2 + sin(t * 0.15) * 0.04).round(3)
+        val o2DownB2S2 = (0.6 + sin(t * 0.45) * 0.08).round(3)
+        val wb1Lambda = (1.0 + sin(t * 0.5) * 0.04).round(3)
+        val wb1Voltage = (1.2 + sin(t * 0.5) * 0.05).round(3)
+        val wb1Current = (sin(t * 0.7) * 1.5).round(2)
+        val wb2Lambda = (1.0 + sin(t * 0.48) * 0.04).round(3)
+        val wb2Voltage = (1.2 + sin(t * 0.52) * 0.05).round(3)
+        val wb2Current = (sin(t * 0.67) * 1.5).round(2)
+        val boostFromLoad = when {
+            rpm > 2000 && load > 40 -> ((load - 40.0) * 2.8 + 101.3 + sin(t * 0.6) * 3.0).coerceIn(101.3, 260.0)
+            else -> (101.3 + sin(t * 0.2) * 2.0)
+        }
+        val boostActual = boostFromLoad.round(1)
+        val boostCmd = (boostActual + sin(t * 0.3) * 1.5).round(1)
+        val wastegate = ((boostActual - 101.3) * 0.9).coerceIn(0.0, 100.0).round(1)
+        val cacTemp = (intake + 12.0 + sin(t * 0.05) * 2.0).round(1)
+        val egtBase = (load * 6.0 + 180.0 + sin(t * 0.25) * 20.0).coerceIn(80.0, 1100.0)
+        val egtB1 = egtBase.round(1)
+        val egtB2 = (egtBase + sin(t * 0.27) * 12.0).round(1)
+        val catB1S1 = (egtBase + 120.0 + sin(t * 0.2) * 15.0).coerceIn(100.0, 1200.0).round(1)
+        val catB2S1 = (egtBase + 125.0 + sin(t * 0.22) * 15.0).coerceIn(100.0, 1200.0).round(1)
+        val catB1S2 = (egtBase * 0.82 + sin(t * 0.21) * 12.0).round(1)
+        val catB2S2 = (egtBase * 0.80 + sin(t * 0.23) * 12.0).round(1)
+        val dpfInlet = (101.3 + load * 0.3 + sin(t * 0.4) * 1.2).round(1)
+        val dpfTemp = (egtBase * 0.7).round(1)
+        val driverDemand = (load * 1.4 + sin(t * 0.4) * 2.0).coerceIn(-125.0, 125.0).round(1)
+        val actualTorque = (load * 1.2 + sin(t * 0.4) * 2.0).coerceIn(-125.0, 125.0).round(1)
+        val pctTorqueIdle = (25.0 + sin(t * 0.15) * 2.0).round(1)
+        val pctTorquePoint1 = (42.0 + sin(t * 0.2) * 2.0).round(1)
+        val cmdPurge = (5.0 + sin(t * 0.35) * 4.0).coerceIn(0.0, 100.0).round(1)
+        val evapPress = (sin(t * 0.25) * 120.0).round(1)  // Pa
+        val evapPressWide = (sin(t * 0.25) * 180.0).round(1)
+        val absEvap = (20.0 + sin(t * 0.15) * 3.5).round(2)
+        val distWithMil = 0.0
+        val distCleared = (tick.get() * 0.03).round(1)
+        val timeSinceClr = (tick.get() * 0.01).round(0)
+        val timeRunMil = 0.0
+        val warmupsCleared = (tick.get() / 3600).coerceAtLeast(0)  // one warmup every ~48 min of sim
+        val odometer = (85_432.0 + tick.get() * 0.008).round(1)
+        val hybridVolt = (14.2 + sin(t * 0.1) * 0.3).round(2)
+        val hybridLife = (75.0 + sin(t * 0.02) * 2.0).round(1)
+        val def = (65.0 - sin(t * 0.005) * 1.0).coerceIn(0.0, 100.0).round(1)
+        val noxSensor = (15.0 + sin(t * 0.4) * 4.0).coerceIn(0.0, 5000.0).round(1)
+        val pmSensor = (0.05 + sin(t * 0.4) * 0.02).round(3)
+        val cylFuelRate = (fuelBurnRate / 4.0 * 1000.0 / 60.0).round(2)
+        val transGear = when {
+            speed < 5 -> 0.0
+            speed < 15 -> 1.0
+            speed < 30 -> 2.0
+            speed < 45 -> 3.0
+            speed < 60 -> 4.0
+            else -> 5.0
+        }
+
+        return ObdFrame(
+            rpm          = rpm.round(0),
+            speed        = speed.round(1),
+            coolantTemp  = coolant.round(1),
+            intakeTemp   = intake.round(1),
+            throttlePos  = throttle.round(1),
+            mafRate      = maf.round(2),
+            o2Voltage    = o2.round(3),
+            fuelTrim     = stft.round(2),
+            engineLoad   = load.round(1),
+            fuelPressure = fuelPressure.round(1),
+            voltage      = voltage.round(2),
+            ltftBank1    = ltft.round(2),
+            stftBank2    = (stft + sin(System.currentTimeMillis() * 0.0000009) * 0.8).round(2),
+            ltftBank2    = (ltft + sin(System.currentTimeMillis() * 0.00000007) * 0.5).round(2),
+            timingAdvance = timing.round(1),
+            fuelLevel    = fuelLvl.round(1),
+            ambientTemp  = ambient.round(1),
+            oilTemp      = oilTemp.round(1),
+            barometric   = baro.round(1),
+            runTime      = runTimeSec.round(0),
+            accelPedal   = accel.round(1),
+            fuelRate     = fuelBurnRate.round(2),
+            commandedEgr = egr.round(1),
+
+            // ── Fuel System (expanded) ──
+            fuelPressureGauge      = fuelPressure.round(1),
+            fuelRailPressureVacuum = fuelRailVac,
+            fuelRailGaugePressure  = railGauge,
+            fuelRailAbsPressure    = railAbs,
+            fuelInjectionTiming    = (sin(t * 0.3) * 8.0 + 4.0).round(1),
+            ethanolFuelPct         = ethanol,
+            commandedAfr           = commandedAfr,
+
+            // ── Fuel Trims (secondary) ──
+            shortTrimSecondaryB1B3 = secShortB1,
+            longTrimSecondaryB1B3  = secLongB1,
+            shortTrimSecondaryB2B4 = secShortB2,
+            longTrimSecondaryB2B4  = secLongB2,
+
+            // ── O2 Sensors (full suite) ──
+            o2DownstreamB1S2       = o2DownB1S2,
+            o2UpstreamB2S1         = o2UpB2S1,
+            o2DownstreamB2S2       = o2DownB2S2,
+            widebandO2_1_Lambda    = wb1Lambda,
+            widebandO2_1_Voltage   = wb1Voltage,
+            widebandO2_1_Current   = wb1Current,
+            widebandO2_2_Lambda    = wb2Lambda,
+            widebandO2_2_Voltage   = wb2Voltage,
+            widebandO2_2_Current   = wb2Current,
+
+            // ── Airflow & Load ──
+            absoluteLoad           = absLoad.round(1),
+
+            // ── Throttle & Pedal (expanded) ──
+            relativeThrottle         = relThrottle.round(1),
+            absoluteThrottleB        = absTpsB.round(1),
+            absoluteThrottleC        = absTpsC.round(1),
+            commandedThrottleActuator = cmdTpsAct.round(1),
+            accelPedalD              = accelPedalD.round(1),
+            accelPedalF              = accelPedalF.round(1),
+            relativeAccelPedal       = relAccel.round(1),
+
+            // ── Emissions / EVAP ──
+            egrError                  = (sin(t * 0.3) * 2.5).round(1),
+            commandedPurge            = cmdPurge,
+            evapVaporPressure         = evapPress,
+            absoluteEvapVaporPressure = absEvap,
+            evapVaporPressureWide     = evapPressWide,
+
+            // ── Catalyst ──
+            catTempB1S1 = catB1S1,
+            catTempB2S1 = catB2S1,
+            catTempB1S2 = catB1S2,
+            catTempB2S2 = catB2S2,
+
+            // ── Turbo / Boost ──
+            boostPressureCommanded = boostCmd,
+            boostPressureActual    = boostActual,
+            wastegateControl       = wastegate,
+            chargeAirCoolerTemp    = cacTemp,
+            exhaustGasTempB1       = egtB1,
+            exhaustGasTempB2       = egtB2,
+            exhaustPressure        = (dpfInlet + sin(t * 0.4) * 1.0).round(1),
+            turboInletPressure     = (boostActual * 0.7 + sin(t * 0.3) * 1.5).round(1),
+            turboRpm               = (rpm * 8.0 + sin(t * 0.5) * 500.0).coerceAtLeast(0.0).round(0),
+            turboTempA             = (egtB1 * 0.85).round(1),
+            dpfInletPressure       = dpfInlet,
+            dpfTemp                = dpfTemp,
+
+            // ── Torque ──
+            driverDemandTorque         = driverDemand,
+            actualEngineTorque         = actualTorque,
+            enginePercentTorqueIdle    = pctTorqueIdle,
+            enginePercentTorquePoint1  = pctTorquePoint1,
+
+            // ── Runtime / Odometer ──
+            distanceWithMil       = distWithMil,
+            distanceSinceCleared  = distCleared,
+            warmupsSinceCleared   = warmupsCleared,
+            timeSinceCodesCleared = timeSinceClr,
+            timeRunWithMil        = timeRunMil,
+            odometer              = odometer,
+
+            // ── Hybrid / Aftertreatment ──
+            hybridBatteryVoltage = hybridVolt,
+            hybridBatteryLife    = hybridLife,
+            dieselExhaustFluid   = def,
+            noxSensor1           = noxSensor,
+            particulateMatter    = pmSensor,
+            cylinderFuelRate     = cylFuelRate,
+            transmissionGear     = transGear,
+
+            dtcCodes     = dtcs,
+        )
+    }
 
     private fun Double.round(decimals: Int): Double {
         val factor = Math.pow(10.0, decimals.toDouble())

@@ -66,7 +66,7 @@ fun LiveDiagnosticGrid(
 ) {
     val tiles = remember(frame, priorityHints) {
         val baseTiles = ALL_PIDS.mapNotNull { pid ->
-            val value = frame?.let { pid.extractor(it) } ?: return@mapNotNull null
+            val value = frame?.let { pid.extract(it) } ?: return@mapNotNull null
             PidTileData(
                 key = pid.key,
                 label = pid.label,

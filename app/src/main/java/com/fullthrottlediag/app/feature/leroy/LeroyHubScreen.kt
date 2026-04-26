@@ -69,7 +69,7 @@ import com.fullthrottlediag.app.ui.theme.FtdGray950
 fun LeroyHubScreen(
     onBack: () -> Unit,
     onOpenChat: (leroyId: String?) -> Unit,
-    onOpenDiagnosis: (sessionId: Int) -> Unit,
+    onOpenDiagnosis: (sessionId: Int, leroyId: String) -> Unit,
     viewModel: LeroyHubViewModel = hiltViewModel(),
 ) {
     TrackScreen("leroy_hub")
@@ -150,7 +150,7 @@ fun LeroyHubScreen(
                 onItemClick = { item ->
                     when (tab) {
                         LeroyHubTab.Chats -> onOpenChat(item.leroyId)
-                        LeroyHubTab.Diagnoses -> item.sessionId?.let(onOpenDiagnosis)
+                        LeroyHubTab.Diagnoses -> item.sessionId?.let { onOpenDiagnosis(it, item.leroyId) }
                     }
                 },
             )
@@ -268,10 +268,15 @@ private fun HubCard(
                 )
             }
 
-            val excerpt = item.conclusionExcerpt?.takeIf { it.isNotBlank() }
-            if (excerpt != null) {
+            // conclusionExcerpt from the backend can be the first N chars of
+            // conclusion_json — a raw JSON blob. Strip it; fall back to pathTaken.
+            val rawExcerpt = item.conclusionExcerpt
+            val safeExcerpt = rawExcerpt
+                ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") && !it.trimStart().startsWith("[") }
+                ?: item.pathTaken?.replaceFirstChar { it.uppercaseChar() }
+            if (!safeExcerpt.isNullOrBlank()) {
                 Text(
-                    excerpt,
+                    safeExcerpt,
                     style = MaterialTheme.typography.bodyMedium,
                     color = FtdGray100.copy(alpha = 0.85f),
                     maxLines = 3,

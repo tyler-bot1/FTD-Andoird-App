@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +53,7 @@ fun FtdLineChart(
     showAxes: Boolean = true,
     showStats: Boolean = false,
     chartHeight: Dp = 200.dp,
+    timestamps: List<Long>? = null,
 ) {
     if (series.all { s -> s.values.all { it == null } }) return
 
@@ -74,36 +76,50 @@ fun FtdLineChart(
     val yMin = allNonNull.min()
     val yMax = allNonNull.max()
     val yRange = (yMax - yMin).coerceAtLeast(0.01)
-    val yMid = (yMin + yMax) / 2.0
+
+    // 5 Y-axis ticks (4 even segments) for higher readability
+    val yTicks = List(5) { i -> yMax - (yRange * i / 4.0) }
 
     val axisLabelStyle = MaterialTheme.typography.labelSmall
-    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
 
     val primarySeries = series.firstOrNull { s -> s.values.any { it != null } } ?: series.first()
     val primaryNonNull = primarySeries.values.filterNotNull()
 
-    val yAxisLabel = if (series.size == 1) "${primarySeries.label} (${primarySeries.unit})"
-                     else series.joinToString(" / ") { it.unit }.ifBlank { "Value" }
+    val singleSeries = series.size == 1
+    val unitSuffix = if (singleSeries) " ${primarySeries.unit}" else ""
+    val yAxisLabel = if (singleSeries) "${primarySeries.label} (${primarySeries.unit})"
+                     else series.joinToString(" / ") { "${it.label} (${it.unit})" }.ifBlank { "Value" }
+
+    val xLabels: List<String> = remember(timestamps, maxLen) {
+        buildXAxisLabels(timestamps, maxLen)
+    }
+    val yAxisWidth = 56.dp
 
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(chartHeight),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             Column(
                 modifier = Modifier
-                    .width(44.dp)
+                    .width(yAxisWidth)
                     .fillMaxHeight()
-                    .padding(end = 4.dp),
+                    .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
-                Text(formatValue(yMax), style = axisLabelStyle, color = axisColor, maxLines = 1)
-                Text(formatValue(yMid), style = axisLabelStyle, color = axisColor, maxLines = 1)
-                Text(formatValue(yMin), style = axisLabelStyle, color = axisColor, maxLines = 1)
+                yTicks.forEach { yVal ->
+                    Text(
+                        "${formatValue(yVal)}$unitSuffix",
+                        style = axisLabelStyle,
+                        color = axisColor,
+                        maxLines = 1,
+                    )
+                }
             }
             Column(
                 modifier = Modifier
@@ -120,12 +136,23 @@ fun FtdLineChart(
                     val usableH = size.height - padTop - padBottom
                     val w = size.width
 
-                    listOf(yMax, yMid, yMin).forEach { yVal ->
+                    yTicks.forEach { yVal ->
                         val y = padTop + usableH * (1.0 - (yVal - yMin) / yRange).toFloat()
                         drawLine(
                             color = gridColor,
                             start = Offset(0f, y),
                             end = Offset(w, y),
+                            strokeWidth = 1f,
+                        )
+                    }
+                    // Vertical grid lines aligned with X-axis labels
+                    val verticalSegments = (xLabels.size - 1).coerceAtLeast(1)
+                    for (i in 0..verticalSegments) {
+                        val x = w * i / verticalSegments
+                        drawLine(
+                            color = gridColor.copy(alpha = 0.6f),
+                            start = Offset(x, padTop),
+                            end = Offset(x, size.height - padBottom),
                             strokeWidth = 1f,
                         )
                     }
@@ -144,25 +171,42 @@ fun FtdLineChart(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
+                        .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Oldest", style = axisLabelStyle, color = axisColor)
-                    Text("Time →", style = axisLabelStyle, color = axisColor.copy(alpha = 0.6f))
-                    Text("Now", style = axisLabelStyle, color = axisColor)
+                    xLabels.forEach { label ->
+                        Text(
+                            label,
+                            style = axisLabelStyle,
+                            color = axisColor,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
-        // Y-axis unit label
-        Text(
-            yAxisLabel,
-            style = axisLabelStyle,
-            color = axisColor.copy(alpha = 0.6f),
-            modifier = Modifier.padding(start = 44.dp, top = 2.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                yAxisLabel,
+                style = axisLabelStyle,
+                color = axisColor.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = yAxisWidth),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (timestamps != null) "Time" else "Sample",
+                style = axisLabelStyle,
+                color = axisColor.copy(alpha = 0.7f),
+                maxLines = 1,
+            )
+        }
 
         if (showLegend) {
             Spacer(Modifier.height(8.dp))
@@ -345,3 +389,29 @@ private fun DrawScope.drawSeriesIndependentScale(series: ChartSeries) {
 
 private fun formatValue(v: Double): String =
     if (v == v.toLong().toDouble()) v.toLong().toString() else "%.1f".format(v)
+
+/**
+ * Build evenly-spaced X-axis tick labels.
+ * - When [timestamps] is provided, returns 5 timestamp labels (HH:mm:ss) sampled across the series,
+ *   or HH:mm:ss.S for very short ranges.
+ * - When timestamps are absent, returns ["1", "n/4", "n/2", "3n/4", "n"] sample-index labels.
+ */
+private fun buildXAxisLabels(timestamps: List<Long>?, sampleCount: Int): List<String> {
+    val ticks = 5
+    if (timestamps == null || timestamps.size < 2) {
+        if (sampleCount < 2) return emptyList()
+        return List(ticks) { i ->
+            val idx = ((sampleCount - 1).toLong() * i / (ticks - 1)).toInt() + 1
+            idx.toString()
+        }
+    }
+    val first = timestamps.first()
+    val last = timestamps.last()
+    val spanMs = (last - first).coerceAtLeast(1L)
+    val pattern = if (spanMs < 10_000L) "HH:mm:ss.S" else "HH:mm:ss"
+    val fmt = java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault())
+    return List(ticks) { i ->
+        val t = first + spanMs * i / (ticks - 1)
+        fmt.format(java.util.Date(t))
+    }
+}

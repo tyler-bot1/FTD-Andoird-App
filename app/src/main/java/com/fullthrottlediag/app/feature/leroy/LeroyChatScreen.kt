@@ -79,6 +79,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -93,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.R
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.core.model.LeroyEvent
 import com.fullthrottlediag.app.core.model.LeroyQuestionOption
 import com.fullthrottlediag.app.core.model.LeroyResponseType
@@ -182,10 +184,10 @@ fun LeroyChatScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_leroy),
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp).clip(CircleShape),
+                        LeroyPulseBadge(
+                            modifier = Modifier.size(32.dp),
+                            size = 32.dp,
+                            showWordmark = false,
                         )
                         Spacer(Modifier.width(8.dp))
                         Column {
@@ -349,10 +351,10 @@ private fun VoiceIndicatorBar(
                 )
                 Spacer(Modifier.width(10.dp))
                 // Leroy avatar
-                Image(
-                    painter = painterResource(id = R.drawable.ic_leroy),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp).clip(CircleShape),
+                LeroyPulseBadge(
+                    modifier = Modifier.size(24.dp),
+                    size = 24.dp,
+                    showWordmark = false,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -450,10 +452,11 @@ private fun EmptyChat(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_leroy),
+        LeroyPulseBadge(
+            modifier = Modifier.size(80.dp),
+            size = 80.dp,
+            showWordmark = true,
             contentDescription = "Leroy",
-            modifier = Modifier.size(72.dp).clip(CircleShape),
         )
         Spacer(Modifier.height(16.dp))
         Text(
@@ -489,10 +492,10 @@ private fun ChatBubble(
             verticalAlignment = Alignment.Top,
         ) {
             if (!isUser) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_leroy),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp).clip(CircleShape),
+                LeroyPulseBadge(
+                    modifier = Modifier.size(28.dp),
+                    size = 28.dp,
+                    showWordmark = false,
                 )
                 Spacer(Modifier.width(8.dp))
             }
@@ -585,11 +588,10 @@ private fun ThinkingBubble(text: String) {
 
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Row(modifier = Modifier.widthIn(max = 320.dp), verticalAlignment = Alignment.Top) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_leroy),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp).clip(CircleShape),
-                alpha = alpha,
+            LeroyPulseBadge(
+                modifier = Modifier.size(28.dp).alpha(alpha),
+                size = 28.dp,
+                showWordmark = false,
             )
             Spacer(Modifier.width(8.dp))
             Surface(
@@ -635,11 +637,10 @@ private fun TypingIndicator() {
 
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_leroy),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp).clip(CircleShape),
-                alpha = dotAlpha,
+            LeroyPulseBadge(
+                modifier = Modifier.size(28.dp).alpha(dotAlpha),
+                size = 28.dp,
+                showWordmark = false,
             )
             Spacer(Modifier.width(8.dp))
             Surface(

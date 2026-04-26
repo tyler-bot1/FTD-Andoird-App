@@ -16,6 +16,7 @@ sealed class WorkflowState {
     data class VehiclePowerDetected(
         val adapterAddress: String,
         val protocol: String?,
+        val phase: ConnectingPhase = ConnectingPhase.HANDSHAKING,
     ) : WorkflowState()
 
     data class VehicleIdentified(
@@ -95,6 +96,12 @@ val WorkflowState.sessionId: Int?
     }
 
 enum class PauseReason { BT_LOST, IGNITION_OFF, APP_BACKGROUNDED, ECU_TIMEOUT }
+
+enum class ConnectingPhase {
+    HANDSHAKING,
+    READING_VIN,
+    DECODING_VIN,
+}
 
 data class ScanProgress(
     val dtcsRead: Boolean = false,

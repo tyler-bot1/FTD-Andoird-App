@@ -70,7 +70,7 @@ fun SensorFocusSheet(
             )
             Spacer(Modifier.height(4.dp))
 
-            val currentValue = frameHistory.lastOrNull()?.let { pid.extractor(it) }
+            val currentValue = frameHistory.lastOrNull()?.let { pid.extract(it) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -89,7 +89,7 @@ fun SensorFocusSheet(
             Spacer(Modifier.height(16.dp))
 
             val chartValues = remember(frameHistory, pidKey) {
-                frameHistory.map { pid.extractor(it) }
+                frameHistory.map { pid.extract(it) }
             }
 
             Card(

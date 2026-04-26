@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.bt.ObdFrame
+import com.fullthrottlediag.app.core.diagnostics.ConnectingPhase
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
 import com.fullthrottlediag.app.core.diagnostics.sessionId
 import com.fullthrottlediag.app.ui.components.ChartSeries
@@ -137,7 +138,7 @@ fun WorkflowScreen(
                     when (val s = state) {
                         is WorkflowState.Idle                -> IdleContent(onConnect = { viewModel.connectAdapter() })
                         is WorkflowState.AdapterDetected     -> AdapterDetectedContent(s)
-                        is WorkflowState.VehiclePowerDetected -> VehiclePowerContent()
+                        is WorkflowState.VehiclePowerDetected -> VehiclePowerContent(s)
                         is WorkflowState.VehicleIdentified   -> VehicleIdentifiedContent(s)
                         is WorkflowState.ManualVehicleSelection -> ManualVehicleContent(
                             onConfirm = { make, model, year, vin -> viewModel.confirmVehicle(make, model, year, vin) },
@@ -517,13 +518,50 @@ private fun AdapterDetectedContent(state: WorkflowState.AdapterDetected) {
 }
 
 @Composable
-private fun VehiclePowerContent() {
+private fun VehiclePowerContent(state: WorkflowState.VehiclePowerDetected) {
+    val steps = listOf(
+        ConnectingPhase.HANDSHAKING to "Establishing communication",
+        ConnectingPhase.READING_VIN to "Reading VIN from vehicle",
+        ConnectingPhase.DECODING_VIN to "Decoding VIN",
+    )
+    val currentIdx = steps.indexOfFirst { it.first == state.phase }.coerceAtLeast(0)
+
     CenteredColumn {
-        CircularProgressIndicator(modifier = Modifier.size(48.dp), color = FtdOrange)
-        Spacer(Modifier.height(16.dp))
         Text("Vehicle Detected", style = MaterialTheme.typography.headlineSmall.copy(color = FtdGray100))
-        Spacer(Modifier.height(8.dp))
-        Text("Establishing communication…", style = FtdHudTileLabel.copy(color = FtdGray400))
+        Spacer(Modifier.height(16.dp))
+        LinearProgressIndicator(
+            progress = { (currentIdx + 1).toFloat() / steps.size },
+            modifier = Modifier.fillMaxWidth(0.7f),
+            color = FtdOrange,
+        )
+        Spacer(Modifier.height(16.dp))
+        steps.forEachIndexed { idx, (_, label) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                when {
+                    idx < currentIdx -> Icon(
+                        Icons.Filled.CheckCircle, contentDescription = null,
+                        tint = FtdOrange, modifier = Modifier.size(20.dp),
+                    )
+                    idx == currentIdx -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = FtdOrange,
+                    )
+                    else -> Icon(
+                        Icons.Filled.CheckCircle, contentDescription = null,
+                        tint = FtdGray400.copy(alpha = 0.3f), modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    label,
+                    style = FtdHudTileLabel.copy(
+                        color = if (idx <= currentIdx) FtdGray100 else FtdGray400,
+                    ),
+                )
+            }
+        }
     }
 }
 

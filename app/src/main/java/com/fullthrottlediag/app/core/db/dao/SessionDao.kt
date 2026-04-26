@@ -35,4 +35,10 @@ interface SessionDao {
 
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun delete(id: Int)
+
+    @Query("DELETE FROM sessions")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM sessions WHERE id NOT IN (:ids)")
+    suspend fun deleteNotIn(ids: List<Int>)
 }

@@ -4,11 +4,14 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.bt.ObdFrame
+import com.fullthrottlediag.app.core.bt.toLiveSnapshotPayload
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
 import com.fullthrottlediag.app.core.diagnostics.OperatingStateWindowAccumulator
 import com.fullthrottlediag.app.core.model.AiCause
 import com.fullthrottlediag.app.core.model.FindingSeverity
 import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
+import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.LeroyAnalysisState
 import com.fullthrottlediag.app.core.tracking.ActiveLeroyTracker
 import com.fullthrottlediag.app.core.tracking.LeroyStateCache
@@ -64,6 +67,20 @@ private val INTERNAL_PATTERNS = listOf(
     "Resuming analysis",
 )
 
+/**
+ * Persisted message event types whose [LeroyMessageItem.content] is a JSON
+ * payload — never plain text. These get parsed by [replayPersistedAgentEvent]
+ * when reopening a past Leroy session so the structured AnalysisTab cards
+ * (hypotheses, signals, test plan, conclusion) re-render exactly like a live
+ * run, instead of being dumped into the conversation log as raw JSON.
+ */
+private val STRUCTURED_AGENT_EVENT_TYPES = setOf(
+    "analysis_update",
+    "final_answer",
+    "tool_result_summary",
+    "question",
+)
+
 // ── UI State ────────────────────────────────────────────────────────────
 
 sealed class LeroyUiState {
@@ -102,6 +119,8 @@ class LeroyViewModel @Inject constructor(
 ) : ViewModel() {
 
     val sessionId: Int = savedStateHandle["sessionId"] ?: -1
+    private val requestedLeroyId: String? = savedStateHandle["leroyId"]
+    val isHistoricalReview: Boolean = !requestedLeroyId.isNullOrBlank()
 
     private val _uiState = MutableStateFlow<LeroyUiState>(LeroyUiState.Idle)
     val uiState: StateFlow<LeroyUiState> = _uiState.asStateFlow()
@@ -143,6 +162,16 @@ class LeroyViewModel @Inject constructor(
     private var streamJob: Job? = null
 
     /**
+     * Polling job started when the SSE stream closes without a terminal event and
+     * without a pending question. In that state the Python graph is still working
+     * internally (e.g. between nodes) — the user has NOTHING to answer, so we must
+     * not prompt them. Instead we silently poll `GET /leroy/{id}` every few seconds
+     * to detect a status change: paused (needs input), running (reopen stream), or
+     * completed/cancelled (finalize).
+     */
+    private var silentPausePollJob: Job? = null
+
+    /**
      * Tracks whether we've received a terminal event (final_answer or error) on the
      * current run. The Python backend closes the SSE stream on every pause (interrupt
      * waiting on technician input) the same way it closes on completion, so we can't
@@ -157,6 +186,15 @@ class LeroyViewModel @Inject constructor(
      * terminal event (e.g. reconnect after background).
      */
     private var findingsPushedForLeroyId: String? = null
+
+    /**
+     * The prompt text of the most recently surfaced question. The backend can
+     * send the same question via two channels in the same run (an
+     * `analysis_update` with `status == "question-for-tech"` and a subsequent
+     * standalone `question` event). Tracking the last prompt lets us deduplicate
+     * so the technician never sees the same question twice.
+     */
+    private var lastSurfacedQuestionPrompt: String? = null
 
     private var currentAnalysis = LeroyAnalysisState()
     private val conversationLog = mutableListOf<ConversationEntry>()
@@ -242,20 +280,61 @@ class LeroyViewModel @Inject constructor(
     private fun loadPriorHistory() {
         viewModelScope.launch {
             try {
+                // ── Stage 0 (fastest): get the final LeroyAnalysisState directly from the
+                // diagnostic session's aiSummary field. The backend persists the same JSON
+                // that is displayed in SessionDetailScreen → "Leroy's Analysis" card. When
+                // this succeeds we have full hypotheses, signals, and test-plan immediately —
+                // message replay below only runs to fill the conversation / activity log.
+                try {
+                    val sessionResult = repository.getSession(sessionId)
+                    if (!isHistoricalReview && sessionResult is FtdResult.Success<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        val aiStr = (sessionResult as FtdResult.Success<DiagnosticSession>).data.aiSummary
+                        val parsed = tryParseAnalysisStateLenient(aiStr)
+                        if (parsed != null
+                            && parsed.currentAssessment.summary.isNotBlank()
+                            && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                        ) {
+                            currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
+                                .copy(status = "complete")
+                            Timber.tag("Leroy").d(
+                                "Stage0: pre-loaded LeroyAnalysisState from session.aiSummary " +
+                                    "(causes=${parsed.likelyCauses.size}, checks=${parsed.recommendedNextChecks.size})",
+                            )
+                            // Push to UI immediately so the Analysis tab shows real content
+                            // even if message replay later fails or finds nothing.
+                            emitWorkspace(pendingQuestion = null, isStreaming = false)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Timber.tag("Leroy").w(e, "Stage0: getSession($sessionId) failed — falling back to message replay")
+                }
+
                 when (val result = leroyRepository.fetchLeroyHistory(sessionId)) {
                     is FtdResult.Success -> {
                         _priorSessions.value = result.data
                         Timber.tag("Leroy").d("Loaded ${result.data.size} prior sessions for sessionId=$sessionId")
 
-                        val lastCompleted = result.data.firstOrNull { it.status == "completed" }
+                        val lastCompleted = requestedLeroyId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { id ->
+                                result.data.firstOrNull { it.leroyId == id }
+                                    ?: LeroySessionSummary(leroyId = id, status = "completed")
+                            }
+                            ?: result.data.firstOrNull { it.status == "completed" }
                         if (lastCompleted != null) {
                             when (val msgResult = leroyRepository.fetchLeroyMessages(sessionId, lastCompleted.leroyId)) {
                                 is FtdResult.Success -> {
                                     _priorMessages.value = msgResult.data
-                                    // Pre-populate conversation log with prior messages
+                                    // Replay every persisted message and reconstruct the same
+                                    // structured analysis state the live SSE stream would have
+                                    // produced. Crucially, JSON-bearing event payloads
+                                    // (`analysis_update`, `final_answer`) get parsed and merged
+                                    // back into [currentAnalysis] instead of dumped into the
+                                    // conversation log as raw text — that's the regression that
+                                    // made past Leroy sessions look like a JSON dump.
                                     for (msg in msgResult.data) {
-                                        // Thinking tokens are raw LLM output — display as collapsible
-                                        // internal reasoning entry so technicians can inspect Leroy's logic
+                                        // Thinking tokens — internal reasoning, show collapsed
                                         if (msg.eventType == "thinking") {
                                             val truncated = if (msg.content.length > 3000)
                                                 msg.content.take(3000) + "\n…[truncated]"
@@ -269,6 +348,30 @@ class LeroyViewModel @Inject constructor(
                                             )
                                             continue
                                         }
+
+                                        // Structured JSON events: replay them back through the
+                                        // same parser the live SSE stream uses so the Analysis
+                                        // tab gets its cards. We intentionally do NOT gate on
+                                        // msg.role here — the backend role column may be
+                                        // "assistant", "agent", "leroy", etc. depending on
+                                        // which version wrote the row.
+                                        if (msg.isStructuredJsonEvent()) {
+                                            replayPersistedAgentEvent(msg)
+                                            continue
+                                        }
+
+                                        // If the content looks like raw JSON and we don't have a
+                                        // recognised event_type, try to infer what it is from the
+                                        // payload structure (older backend versions that didn't
+                                        // store event_type). If inference fails or it is
+                                        // unrecognisable, skip silently — never dump raw JSON
+                                        // into the conversation log.
+                                        if (msg.content.trimStart().startsWith("{")) {
+                                            tryReplayUntaggedJsonMessage(msg)
+                                            continue
+                                        }
+
+                                        // Plain-text message — safe to add to the conversation log
                                         val icon = when (msg.role) {
                                             "technician" -> ConversationIcon.INFO
                                             "system" -> ConversationIcon.ERROR
@@ -281,17 +384,84 @@ class LeroyViewModel @Inject constructor(
                                         }
                                         val prefix = if (msg.role == "technician") "You: " else ""
                                         conversationLog.add(
-                                            ConversationEntry(icon, "$prefix${msg.content}", isInternal = msg.eventType == "progress"),
-                                        )
-                                    }
-                                    if (lastCompleted.conclusion != null) {
-                                        currentAnalysis = currentAnalysis.copy(
-                                            status = "complete",
-                                            currentAssessment = currentAnalysis.currentAssessment.copy(
-                                                summary = lastCompleted.conclusion,
-                                                confidence = "high",
+                                            ConversationEntry(
+                                                icon,
+                                                "$prefix${msg.content}",
+                                                isInternal = msg.eventType == "progress",
                                             ),
                                         )
+                                    }
+
+                                    // Backstop: Stage 0 (aiSummary pre-fetch) may have already
+                                    // populated currentAnalysis. Skip Stages 1-3 if we already
+                                    // have a non-blank assessment summary.
+                                    if (currentAnalysis.currentAssessment.summary.isBlank()) {
+                                        val conclusionStr = lastCompleted.conclusion
+                                        var recovered = false
+                                        if (!conclusionStr.isNullOrBlank() && conclusionStr.trimStart().startsWith("{")) {
+                                            try {
+                                                val parsed = json.decodeFromString(
+                                                    LeroyAnalysisState.serializer(), conclusionStr,
+                                                )
+                                                // Only use if it actually has meaningful content
+                                                if (parsed.currentAssessment.summary.isNotBlank()
+                                                    && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                                                ) {
+                                                    currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
+                                                        .copy(status = "complete")
+                                                    recovered = true
+                                                    Timber.tag("Leroy").d("Recovered full LeroyAnalysisState from conclusion JSON")
+                                                }
+                                            } catch (_: Exception) {
+                                                // not a LeroyAnalysisState — fall through to Stage 2
+                                            }
+                                        }
+                                        if (!recovered) {
+                                            // Stage 2 — extract plain-text summary from the
+                                            // leroy_sessions.conclusion (or conclusion_json).
+                                            val extracted = extractSummaryFromConclusion(conclusionStr)
+                                            if (extracted != null) {
+                                                currentAnalysis = currentAnalysis.copy(
+                                                    status = "complete",
+                                                    currentAssessment = currentAnalysis.currentAssessment.copy(
+                                                        summary = extracted,
+                                                        confidence = "high",
+                                                    ),
+                                                )
+                                                recovered = true
+                                            }
+                                        }
+                                        if (!recovered) {
+                                            // Stage 3 — fetch the DiagnosticSession.aiSummary which
+                                            // the backend also persists as the final LeroyAnalysisState
+                                            // JSON. This is the same field shown in SessionDetailScreen.
+                                            try {
+                                                val sessionResult = repository.getSession(sessionId)
+                                                if (sessionResult is FtdResult.Success<DiagnosticSession>) {
+                                                    val aiStr = sessionResult.data.aiSummary
+                                                    if (!aiStr.isNullOrBlank() && aiStr.trimStart().startsWith("{")) {
+                                                        val parsed = json.decodeFromString(
+                                                            LeroyAnalysisState.serializer(), aiStr,
+                                                        )
+                                                        if (parsed.currentAssessment.summary.isNotBlank()
+                                                            && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                                                        ) {
+                                                            currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
+                                                                .copy(status = "complete")
+                                                            recovered = true
+                                                            Timber.tag("Leroy").d("Recovered LeroyAnalysisState from session.aiSummary")
+                                                        }
+                                                    }
+                                                }
+                                            } catch (_: Exception) {
+                                                // session fetch failed — leave currentAnalysis as-is
+                                            }
+                                        }
+                                        if (!recovered) {
+                                            currentAnalysis = currentAnalysis.copy(status = "complete")
+                                        }
+                                    } else {
+                                        currentAnalysis = currentAnalysis.copy(status = "complete")
                                     }
                                     // Completed run restored from history — make sure any stale
                                     // "needs input" / "analyzing" banner from the tracker is cleared
@@ -301,6 +471,8 @@ class LeroyViewModel @Inject constructor(
                                     if (activeTracker.infoFor(sessionId) != null) {
                                         activeTracker.finish()
                                     }
+                                    // Push the rebuilt analysis to the UI so the AnalysisTab
+                                    // swaps from "loading" to populated structured cards.
                                     emitWorkspace(pendingQuestion = null, isStreaming = false)
                                     saveToCache()
                                 }
@@ -471,6 +643,8 @@ class LeroyViewModel @Inject constructor(
         activeTracker.start(sessionId, if (isContinuation) "Continuing analysis…" else "Starting analysis…")
         workflowManager.notifyAiAnalysisStarted()
 
+        silentPausePollJob?.cancel()
+        silentPausePollJob = null
         streamJob = viewModelScope.launch {
             try {
                 val request = withContext(Dispatchers.IO) { buildRequest() }
@@ -509,6 +683,9 @@ class LeroyViewModel @Inject constructor(
         addConversation(ConversationIcon.INFO, "You: $answer")
         activeTracker.updateMessage(statusHint)
 
+        // Clear the dedup tracker so the next question (different prompt) can surface.
+        lastSurfacedQuestionPrompt = null
+
         // Reset thinking state so a fresh ThinkingStrip appears (like initial start)
         _rawThinkingBuffer.clear()
         _thinkingStream.value = ""
@@ -516,9 +693,11 @@ class LeroyViewModel @Inject constructor(
 
         emitWorkspace(pendingQuestion = null, isStreaming = true)
 
-        // Cancel any lingering stream job (it should already be ended because the backend
-        // closed the SSE on pause, but guard against races).
+        // Cancel any lingering stream or silent-pause poll (the backend closes the SSE
+        // on every interrupt, but guard against races).
         streamJob?.cancel()
+        silentPausePollJob?.cancel()
+        silentPausePollJob = null
 
         // POST the reply and IMMEDIATELY open a fresh SSE stream to receive resumed events.
         // The Python agent closes the prior stream on every interrupt, so without this
@@ -687,6 +866,8 @@ class LeroyViewModel @Inject constructor(
         val lid = leroyId
         streamJob?.cancel()
         streamJob = null
+        silentPausePollJob?.cancel()
+        silentPausePollJob = null
         leroyId = null
         hasReceivedTerminal = false
         activeTracker.finish()
@@ -749,21 +930,38 @@ class LeroyViewModel @Inject constructor(
                         LeroyAnalysisState.serializer(), analysisObj,
                     )
                     mergeAnalysis(parsed)
-                    if (parsed.userVisibleMessage.isNotBlank()) {
+                    val firstQuestionText = parsed.questionsForTechnician.firstOrNull()?.question.orEmpty()
+                    val isToolRequest = isToolRequestSentinel(firstQuestionText) ||
+                        isToolRequestSentinel(parsed.userVisibleMessage)
+                    if (parsed.userVisibleMessage.isNotBlank() && !isToolRequest) {
                         addConversation(ConversationIcon.INFO, parsed.userVisibleMessage)
                     }
                     if (parsed.status == "question-for-tech") {
                         val q = parsed.questionsForTechnician.firstOrNull()
                         if (q != null) {
-                            if (skipAllQuestions) {
-                                // Auto-reply so the agent concludes without bothering the user
-                                Timber.tag("Leroy").d("Auto-skipping follow-up question (skipAll=true)")
-                                addConversation(ConversationIcon.INFO, "Auto-skip: ${q.question}")
-                                emitWorkspace(pendingQuestion = null)
-                                submitReply("skip — no additional information available. Please conclude now.", "technician_answer")
-                            } else {
-                                activeTracker.setNeedsInput()
-                                emitWorkspace(pendingQuestion = LeroyEvent.Question(q.question, LeroyResponseType.FREE_TEXT, null))
+                            when {
+                                isToolRequestSentinel(q.question) -> {
+                                    // Internal tool-request sentinel — never prompt the user with it.
+                                    // The matching `question` SSE event will run the tool locally.
+                                    Timber.tag("Leroy").d("Suppressing tool-request sentinel from UI: ${q.question}")
+                                    emitWorkspace(pendingQuestion = null)
+                                }
+                                skipAllQuestions -> {
+                                    Timber.tag("Leroy").d("Auto-skipping follow-up question (skipAll=true)")
+                                    addConversation(ConversationIcon.INFO, "Auto-skip: ${q.question}")
+                                    emitWorkspace(pendingQuestion = null)
+                                    submitReply("skip — no additional information available. Please conclude now.", "technician_answer")
+                                }
+                                q.question == lastSurfacedQuestionPrompt -> {
+                                    // Same question already surfaced via a prior event; skip.
+                                    Timber.tag("Leroy").d("Dedup: analysis_update question already shown '${q.question}'")
+                                    emitWorkspace(pendingQuestion = null)
+                                }
+                                else -> {
+                                    lastSurfacedQuestionPrompt = q.question
+                                    activeTracker.setNeedsInput()
+                                    emitWorkspace(pendingQuestion = LeroyEvent.Question(q.question, LeroyResponseType.FREE_TEXT, null))
+                                }
                             }
                         } else {
                             emitWorkspace()
@@ -783,12 +981,18 @@ class LeroyViewModel @Inject constructor(
                             value = optObj["value"]?.jsonPrimitive?.contentOrNull ?: "",
                         )
                     }
+                    // Structured params emitted by the Python agent for tool-request
+                    // sentinels (run_guided_test / capture_specific_sensor_sequence).
+                    // Avoids brittle regex parsing of the sentinel prompt string.
+                    val toolParams = obj["tool_params"]?.jsonObject
                     val question = LeroyEvent.Question(prompt, respType, options)
 
-                    if (prompt.startsWith("Awaiting capture_specific_sensor_sequence") ||
-                        prompt.startsWith("Awaiting run_guided_test")
-                    ) {
-                        handleToolRequestEvent(prompt)
+                    if (isToolRequestSentinel(prompt)) {
+                        handleToolRequestEvent(prompt, toolParams)
+                    } else if (prompt == lastSurfacedQuestionPrompt) {
+                        // Duplicate — the same question already arrived via
+                        // analysis_update; ignore so it doesn't appear twice.
+                        Timber.tag("Leroy").d("Dedup: ignoring duplicate question event '$prompt'")
                     } else if (skipAllQuestions) {
                         // Auto-reply without surfacing to user
                         Timber.tag("Leroy").d("Auto-skipping question event (skipAll=true): $prompt")
@@ -796,6 +1000,7 @@ class LeroyViewModel @Inject constructor(
                         emitWorkspace(pendingQuestion = null)
                         submitReply("skip — please conclude with available data.", "technician_answer")
                     } else {
+                        lastSurfacedQuestionPrompt = prompt
                         activeTracker.setNeedsInput()
                         emitWorkspace(pendingQuestion = question)
                     }
@@ -864,6 +1069,298 @@ class LeroyViewModel @Inject constructor(
 
     private fun mergeAnalysis(incoming: LeroyAnalysisState) {
         currentAnalysis = LeroyStateMerger.merge(currentAnalysis, incoming)
+    }
+
+    /**
+     * Replay a single persisted agent message back through the same parsers
+     * that handle live SSE. Mirrors a subset of [handleStreamEvent] — only the
+     * structured payloads that carry visual content (analysis updates, final
+     * answer, tool result summaries) so the AnalysisTab can render its cards.
+     */
+    private fun replayPersistedAgentEvent(msg: LeroyMessageItem) {
+        val raw = msg.content
+        if (raw.isBlank()) return
+
+        // Some event types (especially "question") store plain-text content
+        // rather than a JSON wrapper. Handle those before attempting JSON parse.
+        val trimmed = raw.trimStart()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            when (msg.eventType) {
+                "question" -> {
+                    if (raw.isNotBlank() && !isToolRequestSentinel(raw)) {
+                        conversationLog.add(ConversationEntry(ConversationIcon.QUESTION, raw))
+                    }
+                }
+                else -> {
+                    Timber.tag("Leroy").d(
+                        "replayPersistedAgentEvent: non-JSON content for ${msg.eventType}, skipping",
+                    )
+                }
+            }
+            return
+        }
+
+        try {
+            val obj = try {
+                json.parseToJsonElement(raw).jsonObject
+            } catch (_: Exception) {
+                val repaired = repairTruncatedJson(raw)
+                Timber.tag("Leroy").d(
+                    "replayPersistedAgentEvent: repaired truncated payload " +
+                        "(eventType=${msg.eventType}, ${raw.length} -> ${repaired.length})",
+                )
+                json.parseToJsonElement(repaired).jsonObject
+            }
+            when (msg.eventType) {
+                "analysis_update" -> {
+                    val analysisObj = obj["analysis"]?.jsonObject ?: obj
+                    val parsed = try {
+                        json.decodeFromJsonElement(
+                            LeroyAnalysisState.serializer(), analysisObj,
+                        )
+                    } catch (_: Exception) {
+                        // Truncated analysis — try to parse the raw text with repair
+                        tryParseAnalysisStateLenient(raw)
+                    }
+                    if (parsed != null) {
+                        mergeAnalysis(parsed)
+                        val visible = parsed.userVisibleMessage
+                        if (visible.isNotBlank() && !isToolRequestSentinel(visible)) {
+                            conversationLog.add(
+                                ConversationEntry(ConversationIcon.INFO, visible),
+                            )
+                        }
+                    }
+                }
+                "final_answer" -> {
+                    val summary = obj["final_summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (summary.isNotBlank() && currentAnalysis.currentAssessment.summary.isBlank()) {
+                        currentAnalysis = currentAnalysis.copy(
+                            status = "complete",
+                            currentAssessment = currentAnalysis.currentAssessment.copy(
+                                summary = summary, confidence = "high",
+                            ),
+                        )
+                    } else {
+                        currentAnalysis = currentAnalysis.copy(status = "complete")
+                    }
+                }
+                "tool_result_summary" -> {
+                    val toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (summary.isNotBlank()) {
+                        conversationLog.add(
+                            ConversationEntry(ConversationIcon.TOOL, "$toolName: $summary"),
+                        )
+                    }
+                }
+                "question" -> {
+                    val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (prompt.isNotBlank() && !isToolRequestSentinel(prompt)) {
+                        conversationLog.add(
+                            ConversationEntry(ConversationIcon.QUESTION, prompt),
+                        )
+                    }
+                }
+                else -> {
+                    // Unknown structured event — log and skip rather than dump JSON.
+                    Timber.tag("Leroy").d("Skipping replay of unknown structured event: ${msg.eventType}")
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag("Leroy").w(e, "replayPersistedAgentEvent failed (eventType=${msg.eventType}, len=${raw.length})")
+        }
+    }
+
+    private fun LeroyMessageItem.isStructuredJsonEvent(): Boolean {
+        // Heuristic: recognized structured event types carry JSON payloads.
+        // Free-text agent commentary uses null/empty event_type and is rendered
+        // as plain conversation entries.
+        return eventType in STRUCTURED_AGENT_EVENT_TYPES
+    }
+
+    /**
+     * Called when a persisted message has no recognised [LeroyMessageItem.eventType]
+     * but whose [LeroyMessageItem.content] begins with `{` — typical of older backend
+     * versions that didn't store the event_type column.  We infer the event type from
+     * the top-level keys of the JSON object and delegate to
+     * [replayPersistedAgentEvent]. If we can't make sense of it, we log and skip;
+     * we NEVER let raw JSON leak into the conversation log.
+     */
+    private fun tryReplayUntaggedJsonMessage(msg: LeroyMessageItem) {
+        try {
+            val obj = try {
+                json.parseToJsonElement(msg.content).jsonObject
+            } catch (_: Exception) {
+                json.parseToJsonElement(repairTruncatedJson(msg.content)).jsonObject
+            }
+            val inferredType = when {
+                obj.containsKey("analysis") -> "analysis_update"
+                obj.containsKey("final_summary") -> "final_answer"
+                obj.containsKey("summary") && obj.containsKey("status") -> "analysis_update"
+                // Direct LeroyAnalysisState serialization (some old clients stored the state object)
+                obj.containsKey("current_assessment") || obj.containsKey("likelyCauses") -> "analysis_update"
+                obj.containsKey("tool_name") && obj.containsKey("summary") -> "tool_result_summary"
+                obj.containsKey("prompt") -> "question"
+                else -> null
+            }
+            if (inferredType != null) {
+                replayPersistedAgentEvent(msg.copy(eventType = inferredType))
+            } else {
+                Timber.tag("Leroy").d("Skipping unrecognised JSON message (no inferrable type) keys=${obj.keys.toList()}")
+            }
+        } catch (e: Exception) {
+            Timber.tag("Leroy").w(e, "tryReplayUntaggedJsonMessage: parse failed, skipping")
+        }
+    }
+
+    /**
+     * Repairs a JSON string that has been truncated mid-document (the backend
+     * stores aiSummary / leroy_messages.content in 5000-char columns, so any
+     * analysis longer than that arrives chopped). We walk the string tracking
+     * brace/bracket depth and string state, then close any open structures so
+     * the strict kotlinx.serialization parser will accept it.
+     *
+     * The trailing object/array element that was cut off is silently dropped;
+     * everything before the truncation point is preserved intact.
+     */
+    private fun repairTruncatedJson(raw: String): String {
+        val sb = StringBuilder(raw.length + 16)
+        var inString = false
+        var escape = false
+        val openStack = ArrayDeque<Char>()
+        var lastSafeLength = 0
+        // In objects, a string can be a key or a value. An orphan key (no
+        // :value after it) is invalid JSON. Track whether the parser expects
+        // a value so we only mark `lastSafeLength` after COMPLETE values —
+        // never after keys.
+        var expectValue = false  // true immediately after we see ':'
+
+        for (c in raw) {
+            sb.append(c)
+            if (escape) { escape = false; continue }
+            if (inString) {
+                if (c == '\\') { escape = true; continue }
+                if (c == '"') {
+                    inString = false
+                    // Only mark safe if this string is a value (after : or in an array).
+                    if (expectValue || (openStack.isNotEmpty() && openStack.last() == '[')) {
+                        lastSafeLength = sb.length
+                        expectValue = false
+                    }
+                    // else: this was an object key — don't update lastSafeLength
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                ':' -> expectValue = true
+                '{' -> { openStack.addLast('{'); expectValue = false }
+                '[' -> { openStack.addLast('['); expectValue = false }
+                '}' -> {
+                    if (openStack.isNotEmpty() && openStack.last() == '{') openStack.removeLast()
+                    lastSafeLength = sb.length
+                    expectValue = false
+                }
+                ']' -> {
+                    if (openStack.isNotEmpty() && openStack.last() == '[') openStack.removeLast()
+                    lastSafeLength = sb.length
+                    expectValue = false
+                }
+                ',' -> {
+                    lastSafeLength = sb.length
+                    expectValue = false
+                }
+                ' ', '\n', '\r', '\t' -> { /* whitespace */ }
+                else -> {
+                    // Handles digits, true, false, null — these are always values.
+                    // They're "safe" only once they end (next , ] } or whitespace
+                    // will pick that up). No action needed mid-token.
+                }
+            }
+        }
+
+        if (inString || sb.length > lastSafeLength) {
+            sb.setLength(lastSafeLength)
+        }
+        while (sb.isNotEmpty() && (sb.last() == ',' || sb.last().isWhitespace())) {
+            sb.setLength(sb.length - 1)
+        }
+        // Recompute the open stack against the trimmed string.
+        openStack.clear()
+        var ins = false
+        var esc = false
+        for (c in sb) {
+            if (esc) { esc = false; continue }
+            if (ins) {
+                if (c == '\\') esc = true
+                else if (c == '"') ins = false
+                continue
+            }
+            when (c) {
+                '"' -> ins = true
+                '{' -> openStack.addLast('{')
+                '[' -> openStack.addLast('[')
+                '}' -> if (openStack.isNotEmpty() && openStack.last() == '{') openStack.removeLast()
+                ']' -> if (openStack.isNotEmpty() && openStack.last() == '[') openStack.removeLast()
+            }
+        }
+        while (openStack.isNotEmpty()) {
+            sb.append(if (openStack.removeLast() == '{') '}' else ']')
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Tries to deserialise [raw] as a [LeroyAnalysisState], first as-is and
+     * then via [repairTruncatedJson] if the strict parse fails. Returns null
+     * if both attempts fail.
+     */
+    private fun tryParseAnalysisStateLenient(raw: String?): LeroyAnalysisState? {
+        if (raw.isNullOrBlank()) return null
+        if (!raw.trimStart().startsWith("{")) return null
+        return try {
+            json.decodeFromString(LeroyAnalysisState.serializer(), raw)
+        } catch (_: Exception) {
+            try {
+                val repaired = repairTruncatedJson(raw)
+                Timber.tag("Leroy").d(
+                    "Repaired truncated JSON: ${raw.length} -> ${repaired.length}",
+                )
+                json.decodeFromString(LeroyAnalysisState.serializer(), repaired)
+            } catch (e: Exception) {
+                Timber.tag("Leroy").w(e, "tryParseAnalysisStateLenient: both strict and repaired parse failed")
+                null
+            }
+        }
+    }
+
+    /**
+     * Safely extracts a human-readable summary string from the backend's
+     * `conclusion` field, which may be a raw JSON blob (the `conclusion_json`
+     * column) rather than a plain-text sentence.  Returns null if the conclusion
+     * is entirely JSON with no extractable text — callers should then fall back
+     * to showing a generic "Analysis complete" placeholder rather than raw JSON.
+     */
+    private fun extractSummaryFromConclusion(conclusion: String?): String? {
+        if (conclusion.isNullOrBlank()) return null
+        val t = conclusion.trimStart()
+        if (!t.startsWith("{") && !t.startsWith("[")) return conclusion  // already plain text
+        return try {
+            val obj = json.parseToJsonElement(conclusion).jsonObject
+            // Try common locations in the known conclusion JSON schemas.
+            // After extracting, guard against values that are themselves JSON blobs.
+            fun String?.safeText(): String? =
+                this?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") && !it.trimStart().startsWith("[") }
+            obj["leroy_conclusion"]?.jsonPrimitive?.contentOrNull.safeText()
+                ?: obj["summary"]?.jsonPrimitive?.contentOrNull.safeText()
+                ?: obj["final_summary"]?.jsonPrimitive?.contentOrNull.safeText()
+                ?: obj["current_assessment"]?.jsonObject?.get("summary")?.jsonPrimitive?.contentOrNull.safeText()
+                ?: obj["assessment"]?.jsonObject?.get("summary")?.jsonPrimitive?.contentOrNull.safeText()
+                ?: null  // unrecognised JSON — return null so caller shows placeholder
+        } catch (_: Exception) {
+            conclusion.takeIf { !it.trimStart().startsWith("{") }  // not valid JSON, treat as-is only if not JSON
+        }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -1070,6 +1567,8 @@ class LeroyViewModel @Inject constructor(
         val current = _uiState.value as? LeroyUiState.Workspace ?: return
 
         if (hasReceivedTerminal) {
+            silentPausePollJob?.cancel()
+            silentPausePollJob = null
             if (currentAnalysis.status != "complete") {
                 currentAnalysis = currentAnalysis.copy(status = "complete")
             }
@@ -1102,11 +1601,95 @@ class LeroyViewModel @Inject constructor(
                 isStreaming = false,
             )
             if (current.pendingQuestion != null) {
+                // A real question is waiting on the user — no need to poll.
                 activeTracker.setNeedsInput()
+                silentPausePollJob?.cancel()
+                silentPausePollJob = null
+                Timber.tag("Leroy").d("Stream ended with pending question — awaiting reply")
             } else {
-                activeTracker.updateMessage("Leroy paused — tap to continue")
+                // Silent pause: the agent is still working internally. Don't prompt
+                // the user for anything — poll the snapshot endpoint instead.
+                activeTracker.updateMessage("Leroy is still working…")
+                Timber.tag("Leroy").d("Stream ended without terminal/question — starting silent-pause poll")
+                startSilentPausePoll()
             }
-            Timber.tag("Leroy").d("Stream ended at pause (no terminal event) — awaiting reply")
+        }
+    }
+
+    /**
+     * Silently polls the server snapshot while the stream is closed but the graph
+     * has not reached a terminal or question-boundary. Uses a short-interval loop
+     * with bounded total duration so we don't peg the server if something wedges.
+     * Cancelled automatically when the UI navigates away or a new stream starts.
+     */
+    private fun startSilentPausePoll() {
+        val activeLeroyId = leroyId ?: return
+        silentPausePollJob?.cancel()
+        silentPausePollJob = viewModelScope.launch {
+            // Poll at 5s cadence for up to ~2 minutes. If nothing has changed by then,
+            // give up silently — the activeTracker banner still lets the user tap back
+            // in on their own.
+            val intervalMs = 5_000L
+            val maxAttempts = 24
+            repeat(maxAttempts) { attempt ->
+                kotlinx.coroutines.delay(intervalMs)
+                if (hasReceivedTerminal) return@launch
+                val snapshot = when (val r = leroyRepository.fetchLeroySnapshot(sessionId, activeLeroyId)) {
+                    is FtdResult.Success -> r.data
+                    else -> null
+                } ?: return@repeat
+                Timber.tag("Leroy").d("Silent-pause poll attempt=${attempt + 1} status=${snapshot.status}")
+                when (snapshot.status) {
+                    "paused" -> {
+                        val pq = snapshot.pendingQuestion
+                        if (pq != null && pq.prompt.isNotBlank() && !isToolRequestSentinel(pq.prompt)) {
+                            // A real question arrived — surface it and stop polling.
+                            activeTracker.setNeedsInput()
+                            emitWorkspace(
+                                pendingQuestion = LeroyEvent.Question(
+                                    pq.prompt,
+                                    LeroyResponseType.from(pq.responseType),
+                                    pq.options,
+                                ),
+                                isStreaming = false,
+                            )
+                            return@launch
+                        }
+                        // Still paused with no user-facing question — keep polling.
+                    }
+                    "running" -> {
+                        // Backend resumed — reopen the stream and stop polling.
+                        Timber.tag("Leroy").d("Silent-pause poll: status flipped to running — reopening stream")
+                        reopenStream()
+                        return@launch
+                    }
+                    "completed", "cancelled" -> {
+                        hasReceivedTerminal = true
+                        emitWorkspace(pendingQuestion = null, isStreaming = false)
+                        onStreamEnded()
+                        return@launch
+                    }
+                    else -> { /* unknown — keep polling */ }
+                }
+            }
+            Timber.tag("Leroy").d("Silent-pause poll giving up after $maxAttempts attempts")
+        }
+    }
+
+    private fun reopenStream() {
+        val activeLeroyId = leroyId ?: return
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            try {
+                leroyRepository.openLeroyStream(sessionId, activeLeroyId).collect { rawJson ->
+                    handleSseEvent(rawJson)
+                }
+                onStreamEnded()
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag("Leroy").w(e, "Reopen stream failed")
+            }
         }
     }
 
@@ -1124,17 +1707,41 @@ class LeroyViewModel @Inject constructor(
         }
     }
 
-    private fun handleToolRequestEvent(prompt: String) {
+    /**
+     * Returns true for internal agent-to-app messages that must never surface as a
+     * user-facing question. These are sentinel prompts the Python tool_selector emits
+     * when it needs the Android app to run a local tool (sensor capture, guided test).
+     */
+    private fun isToolRequestSentinel(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        val t = text.trim()
+        return t.startsWith("Awaiting capture_specific_sensor_sequence") ||
+            t.startsWith("Awaiting run_guided_test")
+    }
+
+    private fun handleToolRequestEvent(
+        prompt: String,
+        toolParams: kotlinx.serialization.json.JsonObject? = null,
+    ) {
         when {
             prompt.contains("capture_specific_sensor_sequence") -> {
-                addConversation(ConversationIcon.TOOL, "Capturing sensor data...")
-                emitWorkspace()
-                viewModelScope.launch { executeSensorCapture() }
+                val signals = toolParams?.get("signals")?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?: emptyList()
+                val durationSec = toolParams?.get("duration_seconds")?.jsonPrimitive?.content?.toIntOrNull() ?: 10
+                val condition = toolParams?.get("condition")?.jsonPrimitive?.contentOrNull ?: "any"
+                addConversation(ConversationIcon.TOOL, "Capturing sensor data ($condition, ${durationSec}s)…")
+                // Clear any previously-set pending question so the bottom card never
+                // flashes the internal sentinel text while the tool runs locally.
+                emitWorkspace(pendingQuestion = null)
+                viewModelScope.launch { executeSensorCapture(signals, durationSec.toLong() * 1000L) }
             }
             prompt.contains("run_guided_test") -> {
-                val testName = extractTestName(prompt)
-                addConversation(ConversationIcon.TOOL, "Running $testName test...")
-                emitWorkspace()
+                // Prefer structured tool_params over regex-parsing the sentinel string.
+                val testName = toolParams?.get("test_name")?.jsonPrimitive?.contentOrNull
+                    ?: extractTestName(prompt)
+                addConversation(ConversationIcon.TOOL, "Running $testName test…")
+                emitWorkspace(pendingQuestion = null)
                 viewModelScope.launch { executeGuidedTest(testName) }
             }
             else -> {
@@ -1145,21 +1752,39 @@ class LeroyViewModel @Inject constructor(
         }
     }
 
-    private suspend fun executeSensorCapture() {
+    private suspend fun executeSensorCapture(
+        requestedSignals: List<String> = emptyList(),
+        durationMs: Long = 10_000L,
+    ) {
         try {
-            val result = obdService.captureSensorSequence(durationMs = 10_000L)
-            val summary = buildString {
-                append("Captured ${result.frames.size} frames over ${result.durationMs}ms. ")
-                result.frames.lastOrNull()?.let { last ->
+            val result = obdService.captureSensorSequence(durationMs = durationMs)
+            val last = result.frames.lastOrNull()
+            val briefSummary = buildString {
+                append("Captured ${result.frames.size} frames over ${result.durationMs}ms")
+                if (requestedSignals.isNotEmpty()) append(" (signals: ${requestedSignals.joinToString()})")
+                append(". ")
+                last?.let { f ->
                     val parts = mutableListOf<String>()
-                    last.rpm?.let { parts.add("RPM=%.0f".format(it)) }
-                    last.coolantTemp?.let { parts.add("Coolant=%.0f°F".format(it)) }
-                    last.voltage?.let { parts.add("Batt=%.1fV".format(it)) }
+                    f.rpm?.let { parts.add("RPM=%.0f".format(it)) }
+                    f.coolantTemp?.let { parts.add("Coolant=%.1f°C".format(it)) }
+                    f.voltage?.let { parts.add("Batt=%.1fV".format(it)) }
+                    f.engineLoad?.let { parts.add("Load=%.1f%%".format(it)) }
+                    f.fuelTrim?.let { parts.add("STFT_B1=%.2f%%".format(it)) }
+                    f.ltftBank1?.let { parts.add("LTFT_B1=%.2f%%".format(it)) }
                     if (parts.isNotEmpty()) append("Latest: ${parts.joinToString(", ")}")
                 }
             }
-            addConversation(ConversationIcon.TOOL, summary)
-            submitReply(summary, "sensor_capture")
+            // Rich OBD snapshot appended as structured JSON so Leroy can inspect
+            // every non-null signal in the last captured frame.
+            val richAnswer = buildString {
+                append(briefSummary)
+                last?.let { f ->
+                    append("\n\nOBD_SNAPSHOT_JSON: ")
+                    append(buildObdSnapshotJson(f))
+                }
+            }
+            addConversation(ConversationIcon.TOOL, briefSummary)
+            submitReply(richAnswer, "sensor_capture")
         } catch (e: Exception) {
             Timber.tag("Leroy").e(e, "Sensor capture failed")
             submitReply("Sensor capture failed: ${e.message}", "sensor_capture")
@@ -1169,9 +1794,20 @@ class LeroyViewModel @Inject constructor(
     private suspend fun executeGuidedTest(testName: String) {
         try {
             val result = obdService.runGuidedTest(testName)
-            val summary = "${result.summary} ${result.data.entries.joinToString(", ") { "${it.key}=${it.value}" }}"
+            val dataStr = result.data.entries.joinToString(", ") { "${it.key}=${it.value}" }
+            val briefSummary = if (dataStr.isNotBlank()) "${result.summary} $dataStr" else result.summary
+            // Attach a current live OBD snapshot so Leroy can correlate test
+            // results with the real-time operating conditions at test time.
+            val liveFrame = obdService.frameFlow.replayCache.lastOrNull()
+            val richAnswer = buildString {
+                append(briefSummary)
+                liveFrame?.let { f ->
+                    append("\n\nOBD_SNAPSHOT_JSON: ")
+                    append(buildObdSnapshotJson(f))
+                }
+            }
             addConversation(ConversationIcon.TOOL, result.summary)
-            submitReply(summary, "guided_test_result")
+            submitReply(richAnswer, "guided_test_result")
         } catch (e: Exception) {
             Timber.tag("Leroy").e(e, "Guided test failed")
             submitReply("Guided test '$testName' failed: ${e.message}", "guided_test_result")
@@ -1183,24 +1819,89 @@ class LeroyViewModel @Inject constructor(
         return match?.groupValues?.getOrNull(1) ?: "unknown"
     }
 
+    /**
+     * Serializes the non-null fields of [frame] into a compact JSON object string.
+     * This is embedded in the answer text sent back to the Python agent on tool
+     * replies so Leroy can see exactly what the ECU was reporting at test time
+     * without counting against the `additional_data` path (which is currently
+     * unused by the backend graph).
+     */
+    private fun buildObdSnapshotJson(frame: ObdFrame): String {
+        val entries = buildMap<String, Any> {
+            frame.rpm?.let { put("rpm", it) }
+            frame.speed?.let { put("speed_kmh", it) }
+            frame.engineLoad?.let { put("engine_load_pct", it) }
+            frame.coolantTemp?.let { put("coolant_temp_c", it) }
+            frame.intakeTemp?.let { put("intake_temp_c", it) }
+            frame.throttlePos?.let { put("throttle_pct", it) }
+            frame.mafRate?.let { put("maf_g_s", it) }
+            frame.fuelPressure?.let { put("map_kpa", it) }       // PID 0B = MAP
+            frame.timingAdvance?.let { put("timing_advance_deg", it) }
+            frame.fuelTrim?.let { put("stft_b1_pct", it) }       // PID 06 = STFT B1
+            frame.ltftBank1?.let { put("ltft_b1_pct", it) }
+            frame.stftBank2?.let { put("stft_b2_pct", it) }
+            frame.ltftBank2?.let { put("ltft_b2_pct", it) }
+            frame.o2Voltage?.let { put("o2_b1s1_v", it) }
+            frame.o2DownstreamB1S2?.let { put("o2_b1s2_v", it) }
+            frame.o2UpstreamB2S1?.let { put("o2_b2s1_v", it) }
+            frame.fuelPressureGauge?.let { put("fuel_pressure_kpa", it) }
+            frame.fuelLevel?.let { put("fuel_level_pct", it) }
+            frame.absoluteLoad?.let { put("abs_load_pct", it) }
+            frame.relativeThrottle?.let { put("rel_throttle_pct", it) }
+            frame.voltage?.let { put("battery_v", it) }
+            frame.boostPressureActual?.let { put("boost_kpa", it) }
+            frame.catTempB1S1?.let { put("cat_temp_b1s1_c", it) }
+            frame.catTempB1S2?.let { put("cat_temp_b1s2_c", it) }
+            frame.widebandO2_1_Lambda?.let { put("wideband_lambda_b1", it) }
+            frame.widebandO2_2_Lambda?.let { put("wideband_lambda_b2", it) }
+            frame.evapVaporPressure?.let { put("evap_vp_pa", it) }
+            frame.barometric?.let { put("baro_kpa", it) }
+            frame.oilTemp?.let { put("oil_temp_c", it) }
+            frame.fuelInjectionTiming?.let { put("inj_timing_deg", it) }
+            frame.fuelRate?.let { put("fuel_rate_l_h", it) }
+        }
+        return entries.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+            "\"$k\":${if (v is String) "\"$v\"" else v}"
+        }
+    }
+
     private fun buildRequest(): LeroyStartRequest {
         val session = runCatching { repository.getCachedSession(sessionId) }.getOrNull()
 
         val vehicleContext = session?.let { VehicleContextBuilder.fromSession(it) }
         val pastRepairs = VehicleContextBuilder.pastRepairs(repository, session?.vehicleVin, sessionId)
 
-        val frame = obdService.frameFlow.replayCache.lastOrNull()
+        val sessionVin = session?.vehicleVin?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val connectedVin = obdService.vehicleInfo.value.vin?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val vehicleMatches = sessionVin != null && connectedVin != null && sessionVin == connectedVin
+        val allowUnknownActiveSessionLiveData =
+            session?.status != "complete" && sessionVin == null && !isHistoricalReview
+        val canUseConnectedVehicleData = vehicleMatches || allowUnknownActiveSessionLiveData
+        val frame = if (canUseConnectedVehicleData) {
+            obdService.frameFlow.replayCache.lastOrNull()
+        } else {
+            null
+        }
         val sessionDtcs = session?.readings?.flatMap { it.dtcCodes }?.distinct() ?: emptyList()
         val allDtcCodes = frame?.dtcCodes?.takeIf { it.isNotEmpty() } ?: sessionDtcs
 
         val btState = obdService.state.value
         val btConnected = btState == ObdBluetoothService.BtState.Connected ||
             btState == ObdBluetoothService.BtState.Handshaking
+        val liveVehicleConnected = btConnected && canUseConnectedVehicleData
 
         // Read freeze frame data (Mode 02) if DTCs are present
-        val freezeFrame = if (allDtcCodes.isNotEmpty() && btConnected) {
+        val freezeFrame = if (allDtcCodes.isNotEmpty() && liveVehicleConnected) {
             runCatching { obdService.readFreezeFrame() }.getOrDefault(emptyMap())
         } else emptyMap()
+
+        // Read Mode 06 on-board monitor results — gold for emissions /
+        // catalyst / misfire / EVAP diagnoses because they're the actual
+        // numbers the ECU measured during its self-tests. Only attempt
+        // when connected; mock mode returns a representative slate.
+        val mode06Results = if (liveVehicleConnected) {
+            runCatching { obdService.readMode06Monitors() }.getOrDefault(emptyList())
+        } else emptyList()
 
         val dtcItems = allDtcCodes.map { code ->
             val status = when {
@@ -1218,13 +1919,26 @@ class LeroyViewModel @Inject constructor(
         val capabilities = buildList {
             add("live_data")
             add("freeze_frame")
-            if (btConnected) {
+            if (mode06Results.isNotEmpty()) add("mode06")
+            if (liveVehicleConnected && frame?.oemValues?.isNotEmpty() == true) add("oem_enhanced_pids")
+            if (liveVehicleConnected) {
                 add("guided_tests")
                 add("sensor_capture")
             }
         }
 
-        return LeroyStartRequest(
+        // Build the rich snapshot the Python Leroy agent actually wants.
+        // Falls back to null when there's nothing to send (no frame and no
+        // Mode 06 results) so the backend keeps using its legacy fallback.
+        val liveSnapshot = when {
+            frame != null -> frame.toLiveSnapshotPayload(mode06Results)
+            mode06Results.isNotEmpty() ->
+                com.fullthrottlediag.app.core.bt.ObdFrame()
+                    .toLiveSnapshotPayload(mode06Results)
+            else -> null
+        }
+
+        val request = LeroyStartRequest(
             vehicleContext = vehicleContext,
             pastRepairs = pastRepairs,
             currentRpm = frame?.rpm,
@@ -1237,9 +1951,28 @@ class LeroyViewModel @Inject constructor(
             stftBank2 = frame?.stftBank2,
             ltftBank2 = frame?.ltftBank2,
             deviceCapabilities = capabilities,
-            isVehicleConnected = btConnected,
+            isVehicleConnected = liveVehicleConnected,
             operatingStateWindows = operatingStateWindows.snapshot(),
+            liveSnapshot = liveSnapshot,
         )
+
+        Timber.tag("Leroy").i(
+            "buildRequest: dtcs=${allDtcCodes.size} " +
+                "vehicleMatch=$vehicleMatches historicalReview=$isHistoricalReview " +
+                "sessionVin=${sessionVin?.takeLast(6) ?: "none"} connectedVin=${connectedVin?.takeLast(6) ?: "none"} " +
+                "ffKeys=${freezeFrame.size} " +
+                "mode06=${mode06Results.size} (sent=${(liveSnapshot?.mode06Results?.size ?: 0)}) " +
+                "stateWindows=${request.operatingStateWindows.size} " +
+                "snapshotNonNull=${liveSnapshot?.let { snap ->
+                    listOfNotNull(snap.rpm, snap.speed, snap.engineLoad, snap.coolantTemp,
+                        snap.stftBank1, snap.ltftBank1, snap.maf, snap.boostActual,
+                        snap.catTempB1S1, snap.widebandLambdaB1S1)
+                    .size
+                } ?: 0}/~50 " +
+                "oemValues=${frame?.oemValues?.size ?: 0}",
+        )
+
+        return request
     }
 
     // ── Report generation ──────────────────────────────────────────────────
@@ -1420,6 +2153,8 @@ class LeroyViewModel @Inject constructor(
 
         streamJob?.cancel()
         streamJob = null
+        silentPausePollJob?.cancel()
+        silentPausePollJob = null
         workflowManager.notifyAiAnalysisComplete()
         super.onCleared()
     }

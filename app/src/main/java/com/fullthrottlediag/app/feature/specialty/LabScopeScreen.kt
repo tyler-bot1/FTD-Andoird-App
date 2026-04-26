@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.fullthrottlediag.app.ui.components.LeroyPulseBadge
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
@@ -273,10 +274,10 @@ fun LabScopeScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
                     shape = RoundedCornerShape(10.dp),
                 ) {
-                    Image(
-                        painter = painterResource(id = com.fullthrottlediag.app.R.drawable.ic_leroy),
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp).clip(CircleShape),
+                    LeroyPulseBadge(
+                        modifier = Modifier.size(24.dp),
+                        size = 24.dp,
+                        showWordmark = false,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
