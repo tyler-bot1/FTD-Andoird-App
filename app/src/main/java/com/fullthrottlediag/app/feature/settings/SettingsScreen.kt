@@ -1,5 +1,6 @@
 package com.fullthrottlediag.app.feature.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +33,7 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
+    TrackScreen("settings")
     val user by viewModel.currentUser.collectAsState()
 
     Scaffold(
@@ -45,7 +48,10 @@ fun SettingsScreen(
             user?.let {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors   = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors   = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                    border   = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("Account", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
@@ -62,13 +68,18 @@ fun SettingsScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors   = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors   = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+                border   = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("App", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
                     Spacer(Modifier.height(8.dp))
                     SettingsRow("Version", BuildConfig.VERSION_NAME)
-                    SettingsRow("API", BuildConfig.API_BASE_URL)
+                    if (BuildConfig.DEBUG) {
+                        SettingsRow("API", BuildConfig.API_BASE_URL)
+                    }
                     SettingsRow("Build", if (BuildConfig.DEBUG) "Debug" else "Release")
                 }
             }

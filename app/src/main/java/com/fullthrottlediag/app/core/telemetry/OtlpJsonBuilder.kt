@@ -9,6 +9,7 @@ data class OtlpResourceMeta(
     val deviceId: String,
     val deviceModel: String,
     val osVersion: String,
+    val deviceLabel: String,
 )
 
 data class OtlpLogLine(
@@ -19,6 +20,8 @@ data class OtlpLogLine(
     val tag: String,
     val screen: String,
     val user: String,
+    /** Extra OTLP log record attributes (e.g. AI usage tags). */
+    val attributes: Map<String, String> = emptyMap(),
 )
 
 object OtlpJsonBuilder {
@@ -29,6 +32,7 @@ object OtlpJsonBuilder {
             append("""{"key":"service.version","value":{"stringValue":"${meta.appVersion.esc()}"}},""")
             append("""{"key":"device.id","value":{"stringValue":"${meta.deviceId.esc()}"}},""")
             append("""{"key":"device.model","value":{"stringValue":"${meta.deviceModel.esc()}"}},""")
+            append("""{"key":"device.label","value":{"stringValue":"${meta.deviceLabel.esc()}"}},""")
             append("""{"key":"os.version","value":{"stringValue":"${meta.osVersion.esc()}"}}""")
         }
 
@@ -42,6 +46,9 @@ object OtlpJsonBuilder {
                 append("""{"key":"tag","value":{"stringValue":"${r.tag.esc()}"}},""")
                 append("""{"key":"screen","value":{"stringValue":"${r.screen.esc()}"}},""")
                 append("""{"key":"user","value":{"stringValue":"${r.user.esc()}"}}""")
+                for ((k, v) in r.attributes.entries.sortedBy { it.key }) {
+                    append(""",{"key":"${k.esc()}","value":{"stringValue":"${v.esc()}"}}""")
+                }
                 append("]}")
             }
         }

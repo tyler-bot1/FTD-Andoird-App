@@ -1,3 +1,6 @@
+import java.text.SimpleDateFormat
+import java.util.Date
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -9,35 +12,62 @@ plugins {
 
 android {
     namespace = "com.fullthrottlediag.app"
-    compileSdk = 35
+    compileSdk = 36
+
+    // Auto-generated build number: timestamp-based, unique per build
+    val buildNumber: String = SimpleDateFormat("yy.MM.dd.HHmm").format(Date())
+    val buildVersionCode: Int = ((System.currentTimeMillis() / 1000L - 1735689600L) / 60L).toInt()
 
     defaultConfig {
         applicationId = "com.fullthrottlediag.app"
         minSdk = 26          // EncryptedSharedPreferences works reliably from API 26+
         targetSdk = 35
-        versionCode = 1
+        versionCode = buildVersionCode
         versionName = "1.0.0-native"
+        buildConfigField("String", "BUILD_NUMBER", "\"$buildNumber\"")
 
-        // Inject build-time API base URL — override in local.properties for prod
+        // Inject build-time API base URL — override in gradle.properties for prod
         buildConfigField("String", "API_BASE_URL",
-            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app"}\"")
+            "\"${project.findProperty("API_BASE_URL") ?: "https://full-throttle-diag-app1-dev.up.railway.app/api/"}\"")
 
-        // Observability — OTLP HTTP base (Alloy); override in local.properties if needed
+        // Shop CRM service — separate Railway backend
+        buildConfigField("String", "SHOP_API_BASE_URL",
+            "\"${project.findProperty("SHOP_API_BASE_URL") ?: "https://ftd-shop-service-dev.up.railway.app/api/"}\"")
+
+        // Observability — OTLP HTTP base (Alloy); override in gradle.properties if needed
         buildConfigField("String", "OTEL_ENDPOINT",
             "\"${project.findProperty("OTEL_ENDPOINT") ?: "https://ftd-alloy-production.up.railway.app"}\"")
         buildConfigField("String", "DEVICE_LABEL",
-            "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")  
+            "\"${project.findProperty("DEVICE_LABEL") ?: "device"}\"")
     }
 
     buildTypes {
         debug {
             isDebuggable = true
             applicationIdSuffix = ".debug"
+            // ── MOCK OBD ── set to false to use a real BT adapter in debug builds
+            buildConfigField("boolean", "MOCK_OBD", "false")
+            // ── Service Procedures (OBDLink MX+ / UDS) ──
+            // Phase-1 default: real-adapter execution is OFF; only the mock
+            // path runs. Flip to true (or set PROCEDURES_REAL_EXECUTION=true
+            // in gradle.properties) once Phase-2 hardware validation passes.
+            buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
+                "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
+            // ── OEM-enhanced PIDs (mode 22 / UDS, manufacturer-specific) ──
+            // ON for dev so testers can see OEM dictionary polls in logs and chart;
+            // hardware validation per make is required before flipping prod ON.
+            buildConfigField("boolean", "OEM_ENHANCED_PIDS",
+                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "true"}")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("boolean", "MOCK_OBD", "false")
+            buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
+                "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
+            buildConfigField("boolean", "OEM_ENHANCED_PIDS",
+                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "false"}")
         }
     }
 
@@ -73,6 +103,7 @@ dependencies {
 
     // Lifecycle
     implementation(libs.lifecycle.runtime)
+    implementation(libs.lifecycle.process)
     implementation(libs.lifecycle.viewmodel.compose)
 
     // Hilt DI
@@ -83,6 +114,8 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
+    implementation(libs.markdown.renderer.android)
+    implementation(libs.markdown.renderer.m3)
     implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
 
@@ -103,11 +136,22 @@ dependencies {
     // Core
     implementation(libs.core.ktx)
     implementation(libs.splashscreen)
-    implementation(libs.coil.compose)
-    implementation(libs.jwt.decode)
 
     // Observability
     implementation(libs.timber)
+
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.mlkit.text.recognition)
+    implementation(libs.mlkit.barcode.scanning)
+
+    // Image loading (RO photos, inspection media) — handles http(s) URLs + data: URIs
+    implementation(libs.coil.compose)
+
+    // ElevenLabs Conversational AI — voice agent (WebRTC-based, handles STT + TTS)
+    implementation("io.elevenlabs:elevenlabs-android:0.7.2")
 
     testImplementation(libs.junit)
 }

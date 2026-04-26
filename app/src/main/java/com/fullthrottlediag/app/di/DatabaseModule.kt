@@ -3,6 +3,7 @@ package com.fullthrottlediag.app.di
 import android.content.Context
 import androidx.room.Room
 import com.fullthrottlediag.app.core.db.FtdDatabase
+import com.fullthrottlediag.app.core.db.dao.CrashReportDao
 import com.fullthrottlediag.app.core.db.dao.ReadingDao
 import com.fullthrottlediag.app.core.db.dao.SessionDao
 import dagger.Module
@@ -25,4 +26,5 @@ object DatabaseModule {
 
     @Provides fun provideSessionDao(db: FtdDatabase): SessionDao   = db.sessionDao()
     @Provides fun provideReadingDao(db: FtdDatabase): ReadingDao   = db.readingDao()
+    @Provides fun provideCrashReportDao(db: FtdDatabase): CrashReportDao = db.crashReportDao()
 }

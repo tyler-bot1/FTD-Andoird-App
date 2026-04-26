@@ -22,8 +22,10 @@ class AuthViewModel @Inject constructor(
     private val _authChecked = MutableStateFlow(false)
     val authChecked: StateFlow<Boolean> = _authChecked.asStateFlow()
 
-    private val _isLoggedIn = MutableStateFlow(authRepo.isLoggedIn)
-    val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
+    // Backed by AuthRepository's StateFlow — reacts to logout() called from
+    // the 401 interceptor in NetworkModule without needing a separate signal.
+    val isLoggedIn: StateFlow<Boolean> = authRepo.isLoggedIn
+        .stateIn(viewModelScope, SharingStarted.Eagerly, authRepo.hasStoredToken)
 
     val currentUser: StateFlow<User?> = authRepo.currentUser
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -37,9 +39,8 @@ class AuthViewModel @Inject constructor(
 
     private fun checkSession() {
         viewModelScope.launch {
-            if (authRepo.isLoggedIn) {
+            if (authRepo.hasStoredToken) {
                 authRepo.fetchMe()
-                _isLoggedIn.value = authRepo.isLoggedIn
             }
             _authChecked.value = true
         }
@@ -54,7 +55,6 @@ class AuthViewModel @Inject constructor(
             _uiState.value = AuthUiState.Loading
             when (val result = authRepo.login(username.trim(), password)) {
                 is FtdResult.Success -> {
-                    _isLoggedIn.value = true
                     _uiState.value = AuthUiState.Success(result.data)
                 }
                 is FtdResult.Error -> _uiState.value = AuthUiState.Error(result.message)
@@ -68,7 +68,6 @@ class AuthViewModel @Inject constructor(
             _uiState.value = AuthUiState.Loading
             when (val result = authRepo.googleLogin(credential)) {
                 is FtdResult.Success -> {
-                    _isLoggedIn.value = true
                     _uiState.value = AuthUiState.Success(result.data)
                 }
                 is FtdResult.Error -> _uiState.value = AuthUiState.Error(result.message)
@@ -77,9 +76,11 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    /** Debug-only: sets mock login state so the app behaves as if authenticated. */
+    fun mockLogin() = authRepo.mockLogin()
+
     fun logout() {
-        authRepo.logout()
-        _isLoggedIn.value = false
+        authRepo.logout()  // sets _isLoggedIn = false via StateFlow in AuthRepository
         _uiState.value = AuthUiState.Idle
     }
 

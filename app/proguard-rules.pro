@@ -29,9 +29,15 @@
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }
 
-# JWT decode
--keep class com.auth0.android.jwt.** { *; }
+# ML Kit (VIN OCR)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
 
 # Kotlin coroutines
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+
+# ElevenLabs Conversational AI SDK + LiveKit (WebRTC)
+-keep class io.elevenlabs.** { *; }
+-keep class io.livekit.** { *; }
+-keepattributes *Annotation*

@@ -6,6 +6,6 @@
     android:viewportHeight="108">
     <!-- FTD "F" lettermark on dark background -->
     <path
-        android:fillColor="#FF6B00"
+        android:fillColor="#31D8F0"
         android:pathData="M30,20 L78,20 L78,36 L46,36 L46,50 L70,50 L70,64 L46,64 L46,88 L30,88 Z" />
 </vector>
