@@ -117,6 +117,13 @@ class StructuredDiagnosisParsingTest {
     }
 
     @Test
+    fun sessionOutcomeRequest_serializesDefaultOutcomeContractFields() {
+        val json = Json.encodeToString(SessionOutcomeRequest.serializer(), SessionOutcomeRequest())
+        assertTrue("JSON must contain default empty repairActions", json.contains(""""repairActions":[]"""))
+        assertTrue("JSON must contain default resolved=false", json.contains(""""resolved":false"""))
+    }
+
+    @Test
     fun streamAnalysisRequest_structuredDefaultTrue() {
         val req = StreamAnalysisRequest()
         assertTrue(req.structured)

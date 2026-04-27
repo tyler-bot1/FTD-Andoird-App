@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -160,10 +161,23 @@ fun LeroyScreen(
     val repairOrderId by viewModel.repairOrderId.collectAsState()
     val roDetail by viewModel.roDetail.collectAsState()
     val roCreateState by viewModel.roCreateState.collectAsState()
+    val sessionNotes by viewModel.sessionNotes.collectAsState()
+    val sessionNotesLoading by viewModel.sessionNotesLoading.collectAsState()
+    val sessionNotesError by viewModel.sessionNotesError.collectAsState()
+    val sessionNoteSaving by viewModel.sessionNoteSaving.collectAsState()
     var selectedTab by remember { mutableStateOf(LeroyTab.ANALYSIS) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
     var showCancelDialog by remember { mutableStateOf(false) }
+    var showConcernDialog by remember { mutableStateOf(false) }
+    var concernInput by remember { mutableStateOf(viewModel.sessionConcern.orEmpty()) }
     val context = LocalContext.current
+
+    fun startLeroyWithOptionalConcern(concern: String?) {
+        viewModel.setPendingConcern(concern)
+        showConcernDialog = false
+        viewModel.startLeroy()
+    }
 
     KeepScreenOn()
 
@@ -173,7 +187,10 @@ fun LeroyScreen(
             // If we arrived via the persistent banner while a run was in progress,
             // rejoin the existing SSE stream instead of kicking off a fresh analysis.
             val reconnected = viewModel.tryReconnectToActiveRun()
-            if (!reconnected) viewModel.startLeroy()
+            if (!reconnected) {
+                concernInput = viewModel.sessionConcern.orEmpty()
+                showConcernDialog = true
+            }
         }
     }
 
@@ -258,6 +275,18 @@ fun LeroyScreen(
         )
     }
 
+    if (showNotesSheet) {
+        LeroyNotesSheet(
+            notes = sessionNotes,
+            isLoading = sessionNotesLoading,
+            isSaving = sessionNoteSaving,
+            errorMessage = sessionNotesError,
+            onRefresh = { viewModel.loadSessionNotes() },
+            onAddNote = { viewModel.addSessionNote(it) },
+            onDismiss = { showNotesSheet = false },
+        )
+    }
+
     if (showCancelDialog) {
         AlertDialog(
             onDismissRequest = { showCancelDialog = false },
@@ -275,6 +304,20 @@ fun LeroyScreen(
                 TextButton(onClick = { showCancelDialog = false }) {
                     Text("Keep Going")
                 }
+            },
+        )
+    }
+
+    if (showConcernDialog) {
+        CustomerConcernDialog(
+            initialValue = concernInput,
+            onStart = { concern ->
+                concernInput = concern
+                startLeroyWithOptionalConcern(concern.takeIf { it.isNotBlank() })
+            },
+            onDismissWithoutConcern = {
+                concernInput = ""
+                startLeroyWithOptionalConcern(null)
             },
         )
     }
@@ -301,6 +344,14 @@ fun LeroyScreen(
                 actions = {
                     when (val s = uiState) {
                         is LeroyUiState.Workspace -> {
+                            TextButton(onClick = {
+                                showNotesSheet = true
+                                viewModel.loadSessionNotes()
+                            }) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Notes")
+                            }
                             if (s.analysis.status == "complete") {
                                 if (reportLoading) {
                                     CircularProgressIndicator(
@@ -332,6 +383,14 @@ fun LeroyScreen(
                             StatusChip(s.analysis.status, s.isStreaming)
                         }
                         is LeroyUiState.Starting -> {
+                            TextButton(onClick = {
+                                showNotesSheet = true
+                                viewModel.loadSessionNotes()
+                            }) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Notes")
+                            }
                             IconButton(onClick = { showCancelDialog = true }) {
                                 Icon(
                                     Icons.Filled.Close,
@@ -534,6 +593,43 @@ fun LeroyScreen(
             }
         }
     }
+}
+
+@Composable
+private fun CustomerConcernDialog(
+    initialValue: String,
+    onStart: (String) -> Unit,
+    onDismissWithoutConcern: () -> Unit,
+) {
+    var concern by remember(initialValue) { mutableStateOf(initialValue) }
+
+    AlertDialog(
+        onDismissRequest = onDismissWithoutConcern,
+        title = { Text("What brought the vehicle in?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Add the customer's complaint or symptoms if you have them. This is optional.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = concern,
+                    onValueChange = { concern = it },
+                    label = { Text("Customer concern (optional)") },
+                    placeholder = { Text("Example: intermittent stall when hot") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 5,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onStart(concern.trim()) }) {
+                Text("Start Analysis")
+            }
+        },
+    )
 }
 
 // ── Tab Row ─────────────────────────────────────────────────────────────
@@ -2111,7 +2207,7 @@ private fun CustomerTab(
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Send Estimate to Customer", fontWeight = FontWeight.SemiBold)
                 }
@@ -2338,15 +2434,16 @@ private fun ActivityTab(
     progressMessages: List<String> = emptyList(),
     isStreaming: Boolean = false,
 ) {
+    val safeThinkingStream = thinkingStream.takeUnless { it.isInternalLeroyTrace() }.orEmpty()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Reasoning trace — raw LLM thinking tokens so technicians can see how Leroy
-        // reasoned. This is intentionally verbose; the Analysis tab's ThinkingStrip is
-        // the short, polished version.
-        val hasReasoning = thinkingStream.isNotBlank() || progressMessages.isNotEmpty()
+        // User-safe activity trace. Raw model/JSON deltas are intentionally
+        // suppressed; structured Analysis/Signals/Test Plan tabs carry the
+        // diagnostic detail.
+        val hasReasoning = safeThinkingStream.isNotBlank() || progressMessages.isNotEmpty()
         if (hasReasoning) {
             item(key = "reasoning-header") {
                 SectionHeader(Icons.Filled.Psychology, "Leroy's Reasoning")
@@ -2356,9 +2453,9 @@ private fun ActivityTab(
                     ReasoningStepsBlock(progressMessages)
                 }
             }
-            if (thinkingStream.isNotBlank()) {
+            if (safeThinkingStream.isNotBlank()) {
                 item(key = "reasoning-stream") {
-                    ReasoningStreamBlock(thinkingStream, isStreaming)
+                    ReasoningStreamBlock(safeThinkingStream, isStreaming)
                 }
             }
             item(key = "reasoning-divider") {
@@ -2584,6 +2681,28 @@ private fun String.isRawJsonBlob(): Boolean {
     return (t.startsWith("{") || t.startsWith("[")) && length > 50
 }
 
+/** True when [text] is a formatted internal Leroy workspace/model trace. */
+private fun String.isInternalLeroyTrace(): Boolean {
+    val t = trim()
+    if (t.isBlank()) return false
+    if (isRawJsonBlob()) return true
+
+    val internalMarkers = listOf(
+        "Id:",
+        "Label:",
+        "Value:",
+        "Interpretation:",
+        "Current assessment:",
+        "Likely causes:",
+        "Observed signals:",
+        "Questions for technician:",
+        "Change log:",
+        "User visible message:",
+    )
+    val markerCount = internalMarkers.count { marker -> t.contains(marker) }
+    return markerCount >= 3
+}
+
 @Composable
 private fun ConversationRow(entry: ConversationEntry) {
     // Ultimate safety net: if the text is a raw JSON blob that slipped through
@@ -2656,6 +2775,144 @@ private fun EmptyTabMessage(message: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LeroyNotesSheet(
+    notes: List<SessionNote>,
+    isLoading: Boolean,
+    isSaving: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onAddNote: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var noteInput by remember { mutableStateOf("") }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Session Notes",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.weight(1f))
+                if (isLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    TextButton(onClick = onRefresh) { Text("Refresh") }
+                }
+            }
+
+            Text(
+                "Add customer concerns, advisor updates, or what the tech finds while diagnosing. Leroy will use these notes on the next analysis run.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedTextField(
+                value = noteInput,
+                onValueChange = { noteInput = it },
+                label = { Text("Add a note") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+            )
+
+            Button(
+                onClick = {
+                    val text = noteInput.trim()
+                    if (text.isNotBlank()) {
+                        onAddNote(text)
+                        noteInput = ""
+                    }
+                },
+                enabled = noteInput.isNotBlank() && !isSaving,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(if (isSaving) "Saving..." else "Add Note")
+            }
+
+            errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            if (notes.isEmpty() && !isLoading) {
+                Text(
+                    "No notes yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                notes.forEach { note ->
+                    SessionNoteCard(note)
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SessionNoteCard(note: SessionNote) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    note.authorName.ifBlank { "Technician" },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                note.createdAt?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        formatSessionNoteTime(it),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(note.content, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+private fun formatSessionNoteTime(value: String): String =
+    value.replace("T", " ").removeSuffix("Z").take(16)
 
 // ── Error ────────────────────────────────────────────────────────────────
 

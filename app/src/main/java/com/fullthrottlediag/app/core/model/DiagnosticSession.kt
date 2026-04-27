@@ -1,6 +1,8 @@
 package com.fullthrottlediag.app.core.model
 
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -59,8 +61,31 @@ data class CreateSessionRequest(
 )
 
 @Serializable
+data class SessionNote(
+    val id: Int,
+    val sessionId: Int,
+    val authorName: String = "Technician",
+    val authorColor: String = "#f97316",
+    val authorId: Int? = null,
+    val content: String,
+    val noteType: String = "observation",
+    val createdAt: String? = null,
+)
+
+@Serializable
+data class AddSessionNoteRequest(
+    val authorName: String? = null,
+    val authorColor: String? = null,
+    val content: String,
+    val noteType: String = "observation",
+)
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class SessionOutcomeRequest(
+    @EncodeDefault
     val repairActions: List<String> = emptyList(),
+    @EncodeDefault
     val resolved: Boolean = false,
     val notes: String? = null,
     // Which AI probable cause (or free text / "other") the tech confirmed

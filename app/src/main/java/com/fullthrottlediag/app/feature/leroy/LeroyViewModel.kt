@@ -8,6 +8,7 @@ import com.fullthrottlediag.app.core.bt.ObdFrame
 import com.fullthrottlediag.app.core.bt.toLiveSnapshotPayload
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
 import com.fullthrottlediag.app.core.diagnostics.OperatingStateWindowAccumulator
+import com.fullthrottlediag.app.core.model.AddSessionNoteRequest
 import com.fullthrottlediag.app.core.model.AiCause
 import com.fullthrottlediag.app.core.model.FindingSeverity
 import com.fullthrottlediag.app.core.model.ImportAiFindingsRequest
@@ -22,6 +23,7 @@ import com.fullthrottlediag.app.core.model.LeroyQuestionOption
 import com.fullthrottlediag.app.core.model.LeroyResponseType
 import com.fullthrottlediag.app.core.model.LeroySessionSummary
 import com.fullthrottlediag.app.core.model.LeroySuggestedGraphGroup
+import com.fullthrottlediag.app.core.model.SessionNote
 import com.fullthrottlediag.app.core.diagnostics.VehicleContextBuilder
 import com.fullthrottlediag.app.core.model.LeroyStartRequest
 import com.fullthrottlediag.app.core.util.FtdResult
@@ -207,13 +209,31 @@ class LeroyViewModel @Inject constructor(
     private val _priorMessages = MutableStateFlow<List<LeroyMessageItem>>(emptyList())
     val priorMessages: StateFlow<List<LeroyMessageItem>> = _priorMessages.asStateFlow()
 
+    private val _sessionNotes = MutableStateFlow<List<SessionNote>>(emptyList())
+    val sessionNotes: StateFlow<List<SessionNote>> = _sessionNotes.asStateFlow()
+
+    private val _sessionNotesLoading = MutableStateFlow(false)
+    val sessionNotesLoading: StateFlow<Boolean> = _sessionNotesLoading.asStateFlow()
+
+    private val _sessionNotesError = MutableStateFlow<String?>(null)
+    val sessionNotesError: StateFlow<String?> = _sessionNotesError.asStateFlow()
+
+    private val _sessionNoteSaving = MutableStateFlow(false)
+    val sessionNoteSaving: StateFlow<Boolean> = _sessionNoteSaving.asStateFlow()
+
     private val _historyLoaded = MutableStateFlow(false)
     val historyLoaded: StateFlow<Boolean> = _historyLoaded.asStateFlow()
+
+    private val _pendingConcern = MutableStateFlow<String?>(null)
+
+    val sessionConcern: String?
+        get() = runCatching { repository.getCachedSession(sessionId)?.customerConcern }.getOrNull()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     init {
         loadPriorHistory()
+        loadSessionNotes()
         lookupLinkedRepairOrder()
     }
 
@@ -236,6 +256,65 @@ class LeroyViewModel @Inject constructor(
             shopRepository.getRepairOrder(roId)
                 .onSuccess { detail -> _roDetail.value = detail }
                 .onFailure { Timber.tag("Leroy").w("RO detail load failed: ${it.message}") }
+        }
+    }
+
+    fun setPendingConcern(concern: String?) {
+        _pendingConcern.value = concern
+    }
+
+    fun loadSessionNotes() {
+        if (sessionId <= 0 || _sessionNotesLoading.value) return
+        _sessionNotesLoading.value = true
+        viewModelScope.launch {
+            refreshSessionNotesForRequest()
+            _sessionNotesLoading.value = false
+        }
+    }
+
+    fun addSessionNote(content: String, noteType: String = "observation") {
+        val trimmed = content.trim()
+        if (sessionId <= 0 || trimmed.isBlank() || _sessionNoteSaving.value) return
+        _sessionNoteSaving.value = true
+        _sessionNotesError.value = null
+        viewModelScope.launch {
+            val user = authRepository.currentUser.value
+            val authorName = user?.displayName?.takeIf { it.isNotBlank() }
+                ?: user?.username?.takeIf { it.isNotBlank() }
+                ?: "Technician"
+            when (val result = repository.addSessionNote(
+                sessionId,
+                AddSessionNoteRequest(
+                    authorName = authorName,
+                    content = trimmed,
+                    noteType = noteType,
+                ),
+            )) {
+                is FtdResult.Success -> {
+                    _sessionNotes.update { current ->
+                        listOf(result.data) + current.filterNot { it.id == result.data.id }
+                    }
+                }
+                is FtdResult.Error -> _sessionNotesError.value = result.message
+                else -> Unit
+            }
+            _sessionNoteSaving.value = false
+        }
+    }
+
+    private suspend fun refreshSessionNotesForRequest(): List<SessionNote> {
+        if (sessionId <= 0) return emptyList()
+        return when (val result = repository.listSessionNotes(sessionId)) {
+            is FtdResult.Success -> {
+                _sessionNotes.value = result.data
+                _sessionNotesError.value = null
+                result.data
+            }
+            is FtdResult.Error -> {
+                _sessionNotesError.value = result.message
+                _sessionNotes.value
+            }
+            else -> _sessionNotes.value
         }
     }
 
@@ -764,9 +843,10 @@ class LeroyViewModel @Inject constructor(
             streamJob = viewModelScope.launch {
                 try {
                     val request = withContext(Dispatchers.IO) {
-                        buildRequest().copy(
+                        val baseRequest = buildRequest()
+                        baseRequest.copy(
                             customerConcern = message,
-                            diagnosticFacts = listOf("Technician follow-up: $message"),
+                            diagnosticFacts = baseRequest.diagnosticFacts + "Technician follow-up: $message",
                             continuationContext = message,
                         )
                     }
@@ -920,8 +1000,10 @@ class LeroyViewModel @Inject constructor(
                 "thinking" -> {
                     val text = obj["thinking_text"]?.jsonPrimitive?.contentOrNull ?: ""
                     if (text.isNotEmpty()) {
-                        _rawThinkingBuffer.append(text)
-                        _thinkingStream.value = formatThinkingForDisplay(_rawThinkingBuffer.toString())
+                        // The model stream can contain JSON-mode workspace deltas.
+                        // Keep those out of the technician UI; progress and
+                        // analysis_update events carry the safe surface area.
+                        Timber.tag("Leroy").d("Suppressed raw thinking stream chunk (${text.length} chars)")
                     }
                 }
                 "analysis_update" -> {
@@ -940,6 +1022,15 @@ class LeroyViewModel @Inject constructor(
                         val q = parsed.questionsForTechnician.firstOrNull()
                         if (q != null) {
                             when {
+                                !isUserSurfaceableQuestionPrompt(q.question) -> {
+                                    Timber.tag("Leroy").e("Question-for-tech update had no user-visible prompt")
+                                    addConversation(
+                                        ConversationIcon.ERROR,
+                                        "Leroy requested input, but no question was delivered. Please retry this analysis.",
+                                        isError = true,
+                                    )
+                                    emitWorkspace(pendingQuestion = null, isStreaming = false)
+                                }
                                 isToolRequestSentinel(q.question) -> {
                                     // Internal tool-request sentinel — never prompt the user with it.
                                     // The matching `question` SSE event will run the tool locally.
@@ -955,7 +1046,23 @@ class LeroyViewModel @Inject constructor(
                                 q.question == lastSurfacedQuestionPrompt -> {
                                     // Same question already surfaced via a prior event; skip.
                                     Timber.tag("Leroy").d("Dedup: analysis_update question already shown '${q.question}'")
-                                    emitWorkspace(pendingQuestion = null)
+                                    val currentPrompt =
+                                        (_uiState.value as? LeroyUiState.Workspace)?.pendingQuestion?.prompt
+                                    if (shouldPreservePendingQuestionForDuplicate(
+                                            incomingPrompt = q.question,
+                                            lastSurfacedQuestionPrompt = lastSurfacedQuestionPrompt,
+                                            currentPendingQuestionPrompt = currentPrompt,
+                                        )
+                                    ) {
+                                        emitWorkspace()
+                                    } else {
+                                        addConversation(
+                                            ConversationIcon.ERROR,
+                                            "Leroy requested input, but the question was not available. Please retry this analysis.",
+                                            isError = true,
+                                        )
+                                        emitWorkspace(pendingQuestion = null, isStreaming = false)
+                                    }
                                 }
                                 else -> {
                                     lastSurfacedQuestionPrompt = q.question
@@ -964,7 +1071,13 @@ class LeroyViewModel @Inject constructor(
                                 }
                             }
                         } else {
-                            emitWorkspace()
+                            Timber.tag("Leroy").e("Question-for-tech update had no question payload")
+                            addConversation(
+                                ConversationIcon.ERROR,
+                                "Leroy requested input, but no question was delivered. Please retry this analysis.",
+                                isError = true,
+                            )
+                            emitWorkspace(pendingQuestion = null, isStreaming = false)
                         }
                     } else {
                         emitWorkspace()
@@ -987,7 +1100,15 @@ class LeroyViewModel @Inject constructor(
                     val toolParams = obj["tool_params"]?.jsonObject
                     val question = LeroyEvent.Question(prompt, respType, options)
 
-                    if (isToolRequestSentinel(prompt)) {
+                    if (!isUserSurfaceableQuestionPrompt(prompt)) {
+                        Timber.tag("Leroy").e("Question event had blank prompt")
+                        addConversation(
+                            ConversationIcon.ERROR,
+                            "Leroy requested input, but no question was delivered. Please retry this analysis.",
+                            isError = true,
+                        )
+                        emitWorkspace(pendingQuestion = null, isStreaming = false)
+                    } else if (isToolRequestSentinel(prompt)) {
                         handleToolRequestEvent(prompt, toolParams)
                     } else if (prompt == lastSurfacedQuestionPrompt) {
                         // Duplicate — the same question already arrived via
@@ -1468,7 +1589,17 @@ class LeroyViewModel @Inject constructor(
             isStreaming = isStreaming,
             suggestedGraphGroup = suggestedGraphGroup,
         )
+        syncNeedsInputWithWorkspace()
         saveToCache()
+    }
+
+    private fun syncNeedsInputWithWorkspace() {
+        val pendingQuestion = (_uiState.value as? LeroyUiState.Workspace)?.pendingQuestion
+        if (pendingQuestion == null) {
+            activeTracker.clearNeedsInput()
+        } else {
+            activeTracker.setNeedsInput()
+        }
     }
 
     /** Phase 5 — sticky between SSE events; cleared on a fresh start. */
@@ -1865,18 +1996,22 @@ class LeroyViewModel @Inject constructor(
         }
     }
 
-    private fun buildRequest(): LeroyStartRequest {
+    private suspend fun buildRequest(): LeroyStartRequest {
         val session = runCatching { repository.getCachedSession(sessionId) }.getOrNull()
 
         val vehicleContext = session?.let { VehicleContextBuilder.fromSession(it) }
         val pastRepairs = VehicleContextBuilder.pastRepairs(repository, session?.vehicleVin, sessionId)
+        val noteFacts = buildSessionNoteDiagnosticFacts(refreshSessionNotesForRequest())
 
         val sessionVin = session?.vehicleVin?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val connectedVin = obdService.vehicleInfo.value.vin?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val vehicleMatches = sessionVin != null && connectedVin != null && sessionVin == connectedVin
-        val allowUnknownActiveSessionLiveData =
-            session?.status != "complete" && sessionVin == null && !isHistoricalReview
-        val canUseConnectedVehicleData = vehicleMatches || allowUnknownActiveSessionLiveData
+        val canUseConnectedVehicleData = canUseConnectedVehicleDataForLeroy(
+            sessionVin = sessionVin,
+            connectedVin = connectedVin,
+            sessionStatus = session?.status,
+            isHistoricalReview = isHistoricalReview,
+        )
         val frame = if (canUseConnectedVehicleData) {
             obdService.frameFlow.replayCache.lastOrNull()
         } else {
@@ -1884,6 +2019,11 @@ class LeroyViewModel @Inject constructor(
         }
         val sessionDtcs = session?.readings?.flatMap { it.dtcCodes }?.distinct() ?: emptyList()
         val allDtcCodes = frame?.dtcCodes?.takeIf { it.isNotEmpty() } ?: sessionDtcs
+        val dtcSource = when {
+            frame?.dtcCodes?.isNotEmpty() == true -> "live_frame"
+            sessionDtcs.isNotEmpty() -> "cached_session_readings"
+            else -> "none"
+        }
 
         val btState = obdService.state.value
         val btConnected = btState == ObdBluetoothService.BtState.Connected ||
@@ -1954,12 +2094,18 @@ class LeroyViewModel @Inject constructor(
             isVehicleConnected = liveVehicleConnected,
             operatingStateWindows = operatingStateWindows.snapshot(),
             liveSnapshot = liveSnapshot,
+            diagnosticFacts = noteFacts,
+            customerConcern = resolveLeroyCustomerConcern(
+                pendingConcern = _pendingConcern.value,
+                sessionConcern = session?.customerConcern,
+            ),
         )
 
         Timber.tag("Leroy").i(
-            "buildRequest: dtcs=${allDtcCodes.size} " +
+            "buildRequest: dtcs=${allDtcCodes.size} source=$dtcSource " +
                 "vehicleMatch=$vehicleMatches historicalReview=$isHistoricalReview " +
                 "sessionVin=${sessionVin?.takeLast(6) ?: "none"} connectedVin=${connectedVin?.takeLast(6) ?: "none"} " +
+                "canUseConnectedVehicleData=$canUseConnectedVehicleData " +
                 "ffKeys=${freezeFrame.size} " +
                 "mode06=${mode06Results.size} (sent=${(liveSnapshot?.mode06Results?.size ?: 0)}) " +
                 "stateWindows=${request.operatingStateWindows.size} " +
