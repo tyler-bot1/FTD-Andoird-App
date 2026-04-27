@@ -1,8 +1,16 @@
 package com.fullthrottlediag.app.feature.hub
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -34,20 +42,24 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,9 +69,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -112,6 +126,7 @@ fun DiagnosticHubScreen(
     onNavigateToAiAnalysis: (Int) -> Unit = {},
     onNavigateToLiveData: () -> Unit = {},
     onNavigateToCodes: () -> Unit = {},
+    onNavigateToNetwork: () -> Unit = {},
     viewModel: DiagnosticHubViewModel = hiltViewModel(),
 ) {
     val state by viewModel.workflowState.collectAsState()
@@ -124,6 +139,7 @@ fun DiagnosticHubScreen(
     val btState by viewModel.btState.collectAsState()
     val hasLeroyAnalysis by viewModel.hasLeroyAnalysis.collectAsState()
     val lastConnectError by viewModel.lastConnectError.collectAsState()
+    val identifiedVehicle by viewModel.identifiedVehicle.collectAsState()
 
     val context = LocalContext.current
     var permissionHint by remember { mutableStateOf<String?>(null) }
@@ -163,12 +179,65 @@ fun DiagnosticHubScreen(
         }
     }
 
+    // States that represent in-progress work the user might lose if they leave
+    // accidentally. Hitting back here pops a confirmation dialog. For passive
+    // states (Idle, error states with explicit Cancel actions, etc.) we let
+    // back navigate immediately so the tech doesn't fight the UI.
+    val isMidWorkflow = when (state) {
+        is WorkflowState.SessionCreated,
+        is WorkflowState.InitialScanRunning,
+        is WorkflowState.LiveDataActive,
+        is WorkflowState.AiAnalysisRunning,
+        is WorkflowState.LeroyActive -> true
+        else -> false
+    }
+
+    var showAbandonScanDialog by remember { mutableStateOf(false) }
+
     val handleBack: () -> Unit = {
         when (state) {
             is WorkflowState.Paused,
             is WorkflowState.Reconnecting -> { viewModel.returnToIdle(); onBack() }
+            is WorkflowState.SessionCreated,
+            is WorkflowState.InitialScanRunning,
+            is WorkflowState.AiAnalysisRunning,
+            is WorkflowState.LeroyActive -> { showAbandonScanDialog = true }
             else -> onBack()
         }
+    }
+
+    // Catch the system back button so a tech mid-scan doesn't accidentally
+    // dump the workflow state by tapping outside the in-app back arrow.
+    BackHandler(enabled = isMidWorkflow) {
+        handleBack()
+    }
+
+    if (showAbandonScanDialog) {
+        AlertDialog(
+            onDismissRequest = { showAbandonScanDialog = false },
+            title = { Text("Cancel scan?") },
+            text = {
+                Text(
+                    "The current scan and any unsaved readings will be discarded. " +
+                        "You can start a new scan at any time."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAbandonScanDialog = false
+                    viewModel.returnToIdle()
+                    onBack()
+                }) { Text("Cancel scan", color = FtdError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAbandonScanDialog = false }) {
+                    Text("Keep scanning")
+                }
+            },
+            containerColor = FtdGray950,
+            titleContentColor = FtdGray100,
+            textContentColor = FtdGray400,
+        )
     }
 
     var showVinScan by remember { mutableStateOf(false) }
@@ -179,12 +248,15 @@ fun DiagnosticHubScreen(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
+            val headerVehicleLabel = remember(identifiedVehicle, state) {
+                viewModel.vehicleLabel.takeIf { it.isNotBlank() && it != "Vehicle" }
+            }
             TopAppBar(
                 title = {
                     Column {
                         Text("Scan", fontWeight = FontWeight.Bold, color = FtdGray100)
                         Text(
-                            "VEHICLE DIAGNOSTICS",
+                            headerVehicleLabel ?: "VEHICLE DIAGNOSTICS",
                             style = FtdHudTileLabel.copy(color = FtdGray400),
                         )
                     }
@@ -211,7 +283,9 @@ fun DiagnosticHubScreen(
                 ) { _ ->
                     when (val s = state) {
                         is WorkflowState.Idle -> IdleHubContent(
-                            onConnect = { startConnect() },
+                            onConnectBluetooth = { startConnect() },
+                            onConnectUsb = { device -> viewModel.connectUsb(device) },
+                            viewModel = viewModel,
                             errorMessage = permissionHint ?: lastConnectError,
                         )
                         is WorkflowState.AdapterDetected -> AdapterDetectedHubContent(s)
@@ -243,26 +317,28 @@ fun DiagnosticHubScreen(
                             state = s,
                             liveRpm = liveFrame?.rpm,
                             liveSpeed = liveFrame?.speed,
+                            onCancel = { showAbandonScanDialog = true },
                         )
                         is WorkflowState.LiveDataActive -> {
                             val isConnected = btState == ObdBluetoothService.BtState.Connected
                             val canAnalyze = s.readingCount > 0 || isConnected
-                            DiagnosticEntryHub(
-                                state = s,
-                                baseline = baseline,
-                                dataQualityScore = dataQuality?.score,
-                                alertCount = alerts.size,
-                                isRecording = isRecording,
-                                sampleCount = sampleCount,
-                                vehicleLabel = viewModel.vehicleLabel,
-                                canAnalyze = canAnalyze,
-                                hasLeroyAnalysis = hasLeroyAnalysis,
-                                onLiveData = onNavigateToLiveData,
-                                onCodes = onNavigateToCodes,
-                                onAnalyzeNow = { onNavigateToAiAnalysis(s.sid) },
-                                onViewSession = { onNavigateToSession(s.sid) },
-                                onEndSession = { viewModel.endSession() },
-                            )
+                        DiagnosticEntryHub(
+                            state = s,
+                            baseline = baseline,
+                            dataQualityScore = dataQuality?.score,
+                            alertCount = alerts.size,
+                            isRecording = isRecording,
+                            sampleCount = sampleCount,
+                            vehicleLabel = viewModel.vehicleLabel,
+                            canAnalyze = canAnalyze,
+                            hasLeroyAnalysis = hasLeroyAnalysis,
+                            onLiveData = onNavigateToLiveData,
+                            onCodes = onNavigateToCodes,
+                            onNetwork = onNavigateToNetwork,
+                            onAnalyzeNow = { onNavigateToAiAnalysis(s.sid) },
+                            onViewSession = { onNavigateToSession(s.sid) },
+                            onEndSession = { viewModel.endSession() },
+                        )
                         }
                         is WorkflowState.AiAnalysisRunning -> AiRunningHubContent(
                             state = s,
@@ -313,6 +389,7 @@ private fun DiagnosticEntryHub(
     hasLeroyAnalysis: Boolean = false,
     onLiveData: () -> Unit,
     onCodes: () -> Unit,
+    onNetwork: () -> Unit,
     onAnalyzeNow: () -> Unit,
     onViewSession: () -> Unit,
     onEndSession: () -> Unit,
@@ -371,6 +448,16 @@ private fun DiagnosticEntryHub(
                 modifier = Modifier.weight(1f),
             )
         }
+
+        Spacer(Modifier.height(8.dp))
+
+        LargeActionCard(
+            icon = Icons.Filled.Cable,
+            label = "Vehicle Network",
+            subtitle = "Scan all ECUs on the CAN bus for module-level DTCs",
+            onClick = onNetwork,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Spacer(Modifier.height(16.dp))
 
@@ -878,14 +965,45 @@ private fun QuickActionCard(
 
 // ─── Workflow state screens (matching WorkflowScreen patterns) ────────────────
 
+private const val ACTION_HUB_USB_PERMISSION = "com.fullthrottlediag.app.HUB_USB_PERMISSION"
+
 @Composable
-private fun IdleHubContent(onConnect: () -> Unit, errorMessage: String? = null) {
+private fun IdleHubContent(
+    onConnectBluetooth: () -> Unit,
+    onConnectUsb: (UsbDevice) -> Unit,
+    viewModel: DiagnosticHubViewModel,
+    errorMessage: String? = null,
+) {
+    val context = LocalContext.current
+    val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    val usbDevices = remember { viewModel.availableUsbDevices() }
+
+    DisposableEffect(Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                if (intent.action != ACTION_HUB_USB_PERMISSION) return
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                }
+                if (granted && device != null) onConnectUsb(device)
+            }
+        }
+        val filter = IntentFilter(ACTION_HUB_USB_PERMISSION)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
     CenteredHubColumn {
         Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(64.dp), tint = FtdOrange)
         Spacer(Modifier.height(16.dp))
         Text("Ready to Diagnose", style = MaterialTheme.typography.headlineMedium.copy(color = FtdGray100))
         Spacer(Modifier.height(8.dp))
         Text("Connect your OBD-II adapter to begin", style = FtdHudTileLabel.copy(color = FtdGray400))
+
         if (!errorMessage.isNullOrBlank()) {
             Spacer(Modifier.height(20.dp))
             Surface(
@@ -900,22 +1018,48 @@ private fun IdleHubContent(onConnect: () -> Unit, errorMessage: String? = null) 
                 ) {
                     Icon(Icons.Filled.Error, contentDescription = null, tint = FtdError, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        errorMessage,
-                        style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100),
-                    )
+                    Text(errorMessage, style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100))
                 }
             }
         }
+
         Spacer(Modifier.height(32.dp))
         Button(
-            onClick = onConnect,
+            onClick = onConnectBluetooth,
             modifier = Modifier.fillMaxWidth(0.7f),
             colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
         ) {
-            Icon(Icons.Filled.Cable, contentDescription = null)
+            Icon(Icons.Filled.Bluetooth, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (errorMessage.isNullOrBlank()) "Connect to Vehicle" else "Try Again")
+            Text(if (errorMessage.isNullOrBlank()) "Connect via Bluetooth" else "Try Again")
+        }
+
+        if (usbDevices.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            usbDevices.forEach { device ->
+                val label = device.productName?.takeIf { it.isNotBlank() } ?: "USB OBD Adapter"
+                OutlinedButton(
+                    onClick = {
+                        if (viewModel.hasUsbPermission(device)) {
+                            onConnectUsb(device)
+                        } else {
+                            val permIntent = PendingIntent.getBroadcast(
+                                context,
+                                device.deviceId,
+                                Intent(ACTION_HUB_USB_PERMISSION),
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                            )
+                            usbManager.requestPermission(device, permIntent)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(0.7f),
+                    border = BorderStroke(1.dp, FtdOrange),
+                ) {
+                    Icon(Icons.Filled.Cable, contentDescription = null, tint = FtdOrange)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Connect — $label", color = FtdOrange)
+                }
+            }
         }
     }
 }
@@ -1009,36 +1153,71 @@ private fun ManualVehicleHubContent(
     var model by remember { mutableStateOf("") }
     var year by remember { mutableIntStateOf(2024) }
     var vin by remember { mutableStateOf("") }
+    var showManualForm by remember { mutableStateOf(false) }
 
     CenteredHubColumn {
-        Text("Enter Vehicle Info", style = MaterialTheme.typography.headlineSmall.copy(color = FtdGray100))
-        Spacer(Modifier.height(8.dp))
-        Text("VIN could not be read automatically", style = FtdHudTileLabel.copy(color = FtdGray400))
+        Icon(
+            Icons.Filled.DirectionsCar,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = FtdOrange,
+        )
         Spacer(Modifier.height(16.dp))
-        OutlinedButton(
-            onClick = onScanVin,
-            modifier = Modifier.fillMaxWidth(0.8f),
-            border = BorderStroke(1.dp, FtdOrange),
-        ) {
-            Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = FtdOrange, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Scan VIN with Camera", color = FtdOrange)
-        }
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make") }, modifier = Modifier.fillMaxWidth(0.8f))
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth(0.8f))
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = year.toString(), onValueChange = { year = it.toIntOrNull() ?: year }, label = { Text("Year") }, modifier = Modifier.fillMaxWidth(0.8f))
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = vin, onValueChange = { vin = it }, label = { Text("VIN (optional)") }, modifier = Modifier.fillMaxWidth(0.8f))
+        Text(
+            "Vehicle Not Identified",
+            style = MaterialTheme.typography.headlineSmall.copy(color = FtdGray100),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "The adapter couldn't read the VIN. Scan the barcode or enter the vehicle info manually.",
+            style = FtdHudTileLabel.copy(color = FtdGray400),
+            modifier = Modifier.fillMaxWidth(0.85f),
+        )
         Spacer(Modifier.height(24.dp))
+
         Button(
-            onClick = { onConfirm(make, model, year, vin.ifBlank { null }) },
-            enabled = make.isNotBlank() && model.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(0.7f),
+            onClick = onScanVin,
+            modifier = Modifier.fillMaxWidth(0.8f).height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
-        ) { Text("Continue") }
+        ) {
+            Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Scan VIN Barcode", fontWeight = FontWeight.SemiBold)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (!showManualForm) {
+            OutlinedButton(
+                onClick = { showManualForm = true },
+                modifier = Modifier.fillMaxWidth(0.8f),
+                border = BorderStroke(1.dp, FtdBorder),
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = null, tint = FtdGray400, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Enter Manually", color = FtdGray400)
+            }
+        } else {
+            HorizontalDivider(
+                modifier = Modifier.fillMaxWidth(0.6f).padding(vertical = 4.dp),
+                color = FtdBorder.copy(alpha = 0.4f),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = make, onValueChange = { make = it }, label = { Text("Make") }, modifier = Modifier.fillMaxWidth(0.8f))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth(0.8f))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = year.toString(), onValueChange = { year = it.toIntOrNull() ?: year }, label = { Text("Year") }, modifier = Modifier.fillMaxWidth(0.8f))
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = vin, onValueChange = { vin = it }, label = { Text("VIN (optional)") }, modifier = Modifier.fillMaxWidth(0.8f))
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = { onConfirm(make, model, year, vin.ifBlank { null }) },
+                enabled = make.isNotBlank() && model.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(0.7f),
+                colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+            ) { Text("Continue") }
+        }
     }
 }
 
@@ -1060,6 +1239,7 @@ private fun InitialScanHubContent(
     state: WorkflowState.InitialScanRunning,
     liveRpm: Double?,
     liveSpeed: Double?,
+    onCancel: () -> Unit = {},
 ) {
     val p = state.progress
     val steps = listOf(
@@ -1090,6 +1270,14 @@ private fun InitialScanHubContent(
                 Spacer(Modifier.width(12.dp))
                 Text(label, style = FtdHudTileLabel.copy(color = FtdGray100))
             }
+        }
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(
+            onClick = onCancel,
+            border = BorderStroke(1.dp, FtdBorder),
+            modifier = Modifier.fillMaxWidth(0.7f),
+        ) {
+            Text("Cancel scan", color = FtdGray400)
         }
     }
 }
