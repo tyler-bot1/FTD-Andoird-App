@@ -14,7 +14,9 @@ internal object LeroyStateMerger {
         current.copy(
             mode = incoming.mode.takeIf { it.isNotBlank() } ?: current.mode,
             status = incoming.status.takeIf { it.isNotBlank() } ?: current.status,
-            currentAssessment = if (incoming.currentAssessment.summary.isNotBlank()) {
+            currentAssessment = if (incoming.currentAssessment.summary.isNotBlank()
+                && !isSummaryJsonFragment(incoming.currentAssessment.summary)
+            ) {
                 incoming.currentAssessment
             } else {
                 current.currentAssessment
@@ -52,6 +54,14 @@ internal object LeroyStateMerger {
             consequenceIfIgnored = incoming.consequenceIfIgnored?.takeIf { it.isNotBlank() }
                 ?: current.consequenceIfIgnored,
         )
+
+    private val JSON_FRAGMENT = Regex("""^\s*[\[{"']|^\s*[a-z_]+\s*:""")
+
+    internal fun isSummaryJsonFragment(summary: String): Boolean {
+        val t = summary.trim()
+        return t.startsWith("{") || t.startsWith("[") || t.startsWith("\"")
+            || JSON_FRAGMENT.containsMatchIn(t)
+    }
 
     /**
      * Merge two lists where items with the same id in [incoming] replace their counterparts in

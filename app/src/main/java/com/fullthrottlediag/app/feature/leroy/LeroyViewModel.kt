@@ -372,7 +372,7 @@ class LeroyViewModel @Inject constructor(
                         val parsed = tryParseAnalysisStateLenient(aiStr)
                         if (parsed != null
                             && parsed.currentAssessment.summary.isNotBlank()
-                            && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                            && !LeroyStateMerger.isSummaryJsonFragment(parsed.currentAssessment.summary)
                         ) {
                             currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
                                 .copy(status = "complete")
@@ -484,7 +484,7 @@ class LeroyViewModel @Inject constructor(
                                                 )
                                                 // Only use if it actually has meaningful content
                                                 if (parsed.currentAssessment.summary.isNotBlank()
-                                                    && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                                                    && !LeroyStateMerger.isSummaryJsonFragment(parsed.currentAssessment.summary)
                                                 ) {
                                                     currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
                                                         .copy(status = "complete")
@@ -523,7 +523,7 @@ class LeroyViewModel @Inject constructor(
                                                             LeroyAnalysisState.serializer(), aiStr,
                                                         )
                                                         if (parsed.currentAssessment.summary.isNotBlank()
-                                                            && !parsed.currentAssessment.summary.trimStart().startsWith("{")
+                                                            && !LeroyStateMerger.isSummaryJsonFragment(parsed.currentAssessment.summary)
                                                         ) {
                                                             currentAnalysis = LeroyStateMerger.merge(currentAnalysis, parsed)
                                                                 .copy(status = "complete")

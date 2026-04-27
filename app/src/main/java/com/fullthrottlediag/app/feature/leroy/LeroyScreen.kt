@@ -1218,10 +1218,8 @@ private fun AssessmentCard(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            // Guard: if the summary is a raw JSON blob (backend stored JSON in this
-            // text field), show a neutral placeholder rather than a wall of braces.
             val displaySummary = assessment.summary
-                .takeIf { !it.trimStart().startsWith("{") && !it.trimStart().startsWith("[") }
+                .takeUnless { it.looksLikeRawJson() }
                 ?: "Analysis complete. Open the Activity tab to see the full session log."
             Text(displaySummary, style = MaterialTheme.typography.bodyMedium)
         }
@@ -2679,6 +2677,23 @@ private fun ActivityRow(change: String, reason: String) {
 private fun String.isRawJsonBlob(): Boolean {
     val t = trimStart()
     return (t.startsWith("{") || t.startsWith("[")) && length > 50
+}
+
+/**
+ * True when [text] looks like raw JSON or a JSON key-value fragment rather
+ * than a human-readable sentence.  Used to gate display of assessment
+ * summaries that the LLM sometimes populates with workspace field names.
+ */
+private fun String.looksLikeRawJson(): Boolean {
+    val t = trim()
+    if (t.isBlank()) return false
+    if (t.startsWith("{") || t.startsWith("[")) return true
+    // JSON key-value fragment: "some_key": "some_value"
+    if (t.startsWith("\"") && t.contains("\":")) return true
+    // snake_case field name followed by colon — common in leaked workspace JSON
+    val snakeKeyVal = Regex("""^"?[a-z_]+[a-z]"?\s*:\s*""")
+    if (snakeKeyVal.containsMatchIn(t)) return true
+    return false
 }
 
 /** True when [text] is a formatted internal Leroy workspace/model trace. */
