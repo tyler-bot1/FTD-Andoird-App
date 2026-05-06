@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    USB device filter for OBD-II USB serial adapters.
+    Decimal vendor-id / product-id values (Android requirement).
+
+    Covered chips:
+      CH340 / CH341  – most cheap OBD USB dongles
+      CP210x          – Silicon Labs, used on many quality adapters
+      FTDI FT232      – higher-end shop tools
+      PL2303          – Prolific, older cables
+-->
+<resources>
+    <!-- CH340 -->
+    <usb-device vendor-id="6790" product-id="29987" />
+    <!-- CH341 -->
+    <usb-device vendor-id="6790" product-id="21795" />
+
+    <!-- CP2102 / CP2104 / CP2105 / CP2108 / CP2109 -->
+    <usb-device vendor-id="4292" product-id="60000" />
+    <usb-device vendor-id="4292" product-id="60003" />
+    <usb-device vendor-id="4292" product-id="60004" />
+    <usb-device vendor-id="4292" product-id="60016" />
+
+    <!-- FTDI FT232BM / FT232AM -->
+    <usb-device vendor-id="1027" product-id="24577" />
+    <!-- FTDI FT2232C/D/H -->
+    <usb-device vendor-id="1027" product-id="24592" />
+    <!-- FTDI FT4232H -->
+    <usb-device vendor-id="1027" product-id="24593" />
+    <!-- FTDI FT232H -->
+    <usb-device vendor-id="1027" product-id="24596" />
+    <!-- FTDI FT231X -->
+    <usb-device vendor-id="1027" product-id="24597" />
+
+    <!-- Prolific PL2303 -->
+    <usb-device vendor-id="1659" product-id="8963" />
+</resources>

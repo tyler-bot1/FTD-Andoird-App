@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.bt.toLiveSnapshotPayload
 import com.fullthrottlediag.app.core.diagnostics.VehicleContextBuilder
 import com.fullthrottlediag.app.core.model.LeroyAnalysisState
 import com.fullthrottlediag.app.core.model.LeroyDtcItem
@@ -306,6 +307,13 @@ class LeroyChatViewModel @Inject constructor(
             runCatching { obdService.readFreezeFrame() }.getOrDefault(emptyMap())
         } else emptyMap()
 
+        // Mode 06 results round out the chat-mode context with the ECU's
+        // own self-test numbers (catalyst efficiency, misfire counts, EVAP
+        // leak decay) — useful even when the user is just asking a question.
+        val mode06Results = if (btConnected) {
+            runCatching { obdService.readMode06Monitors() }.getOrDefault(emptyList())
+        } else emptyList()
+
         val dtcItems = allDtcCodes.map { code ->
             val status = when {
                 obdService.dtcResult.value.permanent.contains(code) -> "permanent"
@@ -317,7 +325,17 @@ class LeroyChatViewModel @Inject constructor(
 
         val capabilities = buildList {
             add("live_data"); add("freeze_frame")
+            if (mode06Results.isNotEmpty()) add("mode06")
+            if (btConnected && frame?.oemValues?.isNotEmpty() == true) add("oem_enhanced_pids")
             if (btConnected) { add("guided_tests"); add("sensor_capture") }
+        }
+
+        val liveSnapshot = when {
+            frame != null -> frame.toLiveSnapshotPayload(mode06Results)
+            mode06Results.isNotEmpty() ->
+                com.fullthrottlediag.app.core.bt.ObdFrame()
+                    .toLiveSnapshotPayload(mode06Results)
+            else -> null
         }
 
         return LeroyStartRequest(
@@ -338,6 +356,7 @@ class LeroyChatViewModel @Inject constructor(
             diagnosticFacts = listOf("Technician question: $concern"),
             continuationContext = concern,
             chatMode = true,
+            liveSnapshot = liveSnapshot,
         )
     }
 

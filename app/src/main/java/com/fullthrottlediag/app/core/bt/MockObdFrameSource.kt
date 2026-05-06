@@ -381,8 +381,83 @@ object MockObdFrameSource {
             cylinderFuelRate     = cylFuelRate,
             transmissionGear     = transGear,
 
+            // ── OEM Enhanced (Mode 22) mock data ──
+            // Simulates a Ford / Lincoln provider so every OEM tile has live data.
+            oemValues = buildOemValues(t, rpm, load, stft, ltft, catB1S1, catB2S1, catB1S2, catB2S2, boostActual, wastegate, transGear),
+
             dtcCodes     = dtcs,
         )
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildOemValues(
+        t: Double,
+        rpm: Double,
+        load: Double,
+        stft: Double,
+        ltft: Double,
+        catB1S1: Double,
+        catB2S1: Double,
+        catB1S2: Double,
+        catB2S2: Double,
+        boostActual: Double,
+        wastegate: Double,
+        transGear: Double,
+    ): Map<String, Double> {
+        // Per-cylinder misfire counters — cylinders 1–4 occasionally misfire on rough idle
+        val baseMisfire = if (load < 20.0 && rpm < 900.0) (sin(t * (kotlin.math.PI / 3.0)).coerceAtLeast(0.0) * 3.0) else 0.0
+        val misfires = (1..8).associate { cyl ->
+            val jitter = sin(t * (0.7 + cyl * 0.11)) * 0.5
+            "misfire_cyl_$cyl" to (baseMisfire * (if (cyl <= 2) 1.0 else 0.3) + jitter).coerceAtLeast(0.0).round(0)
+        }
+
+        // VCT (Ti-VCT) — intake/exhaust phasers track load
+        val vctBase = (load * 0.6 + sin(t * 0.4) * 4.0).coerceIn(-10.0, 50.0)
+        val vct = mapOf(
+            "cam_intake_b1_actual"   to vctBase.round(1),
+            "cam_intake_b1_desired"  to (vctBase + sin(t * 0.2) * 1.5).round(1),
+            "cam_exhaust_b1_actual"  to (-vctBase * 0.4 + sin(t * 0.35) * 2.0).round(1),
+            "cam_exhaust_b1_desired" to (-vctBase * 0.4 + sin(t * 0.25) * 1.5).round(1),
+        )
+
+        // Turbo / boost
+        val boost = mapOf(
+            "boost_actual"   to (boostActual - 101.3).coerceAtLeast(0.0).round(1),
+            "wastegate_cmd"  to wastegate,
+        )
+
+        // Knock retard — more retard at high load
+        val knockBase = if (load > 60.0) (sin(t * 1.5).coerceAtLeast(0.0) * 4.0) else 0.0
+        val knock = mapOf(
+            "knock_retard"    to knockBase.round(1),
+            "knock_retard_b1" to (knockBase * 0.9 + sin(t * 1.6).coerceAtLeast(0.0) * 1.5).round(1),
+            "knock_retard_b2" to (knockBase * 1.1 + sin(t * 1.4).coerceAtLeast(0.0) * 1.5).round(1),
+        )
+
+        // Transmission
+        val trans = mapOf(
+            "trans_gear_commanded" to transGear,
+            "trans_gear_actual"    to transGear,
+        )
+
+        // Catalyst temps (OEM reads, mirrors what Mode 01 would show)
+        val cats = mapOf(
+            "cat_temp_b1s1" to catB1S1,
+            "cat_temp_b2s1" to catB2S1,
+            "cat_temp_b1s2" to catB1S2,
+            "cat_temp_b2s2" to catB2S2,
+        )
+
+        // ABS wheel speeds (simulate ~same as vehicle speed with small per-wheel variation)
+        val speedMph = (rpm / 2200.0 * 65.0).coerceIn(0.0, 150.0)
+        val wheelSpeeds = mapOf(
+            "wheel_speed_lf" to (speedMph + sin(t * 2.1) * 0.3).coerceAtLeast(0.0).round(1),
+            "wheel_speed_rf" to (speedMph + sin(t * 2.3) * 0.3).coerceAtLeast(0.0).round(1),
+            "wheel_speed_lr" to (speedMph + sin(t * 1.9) * 0.3).coerceAtLeast(0.0).round(1),
+            "wheel_speed_rr" to (speedMph + sin(t * 2.0) * 0.3).coerceAtLeast(0.0).round(1),
+        )
+
+        return misfires + vct + boost + knock + trans + cats + wheelSpeeds
     }
 
     private fun Double.round(decimals: Int): Double {

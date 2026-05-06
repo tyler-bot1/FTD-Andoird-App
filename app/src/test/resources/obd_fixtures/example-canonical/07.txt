@@ -1,0 +1,4 @@
+# Captured: synthetic example
+# vehicle=spec-canonical
+# No pending codes
+NO DATA

@@ -1,5 +1,8 @@
 package com.fullthrottlediag.app.feature.hub
 
+import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
@@ -17,6 +20,7 @@ import com.fullthrottlediag.app.core.diagnostics.EngineeredFeaturesCalculator
 import com.fullthrottlediag.app.core.diagnostics.OperatingStateClassifier
 import com.fullthrottlediag.app.core.diagnostics.OperatingStateWindowAccumulator
 import com.fullthrottlediag.app.core.diagnostics.WorkflowState
+import com.fullthrottlediag.app.core.diagnostics.resolveVehicleLabel
 import com.fullthrottlediag.app.core.diagnostics.sessionId
 import com.fullthrottlediag.app.core.model.PastRepair
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
@@ -24,7 +28,9 @@ import com.fullthrottlediag.app.core.model.StructuredDiagnosis
 import com.fullthrottlediag.app.core.model.VehicleContext
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.util.FtdResult
+import com.hoho.android.usbserial.driver.UsbSerialProber
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -41,6 +47,7 @@ import timber.log.Timber
 import javax.inject.Inject
 
 private const val READING_POST_INTERVAL_MS = 5_000L
+private const val NETWORK_ERROR_PAUSE_THRESHOLD = 5
 
 sealed class AiSummaryState {
     data object Idle : AiSummaryState()
@@ -87,6 +94,23 @@ data class PidDescriptor(
     /** Phase 4 — when set, [extractor] returns null on a typed field but we fall
      *  back to [ObdFrame.oemValues] for this key. */
     val oemKey: String? = null,
+    /**
+     * Hint for pressure PIDs about how techs read them.
+     * - [com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Vacuum]:
+     *   MAP, BARO, evap pressure → display as inHg in Imperial mode.
+     * - [com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Boost]
+     *   (default): boost, fuel rail, exhaust → display as psi in Imperial mode.
+     * Non-pressure PIDs ignore this field.
+     */
+    val pressureKind: com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind =
+        com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Boost,
+    /**
+     * Engineering Y-axis hint (e.g. 0..100 for percentages, 0..8000 for RPM).
+     * Used by `FtdLineChart` so a flat trace at idle (e.g. throttle pinned at 0%)
+     * doesn't visually weld to the bottom of the plot — the Y-axis expands to
+     * the hint range when live samples are too uniform to span on their own.
+     */
+    val yHint: ClosedFloatingPointRange<Double>? = null,
     val extractor: (ObdFrame) -> Double?,
 ) {
     fun extract(frame: ObdFrame): Double? {
@@ -97,25 +121,55 @@ data class PidDescriptor(
 }
 
 /** Convenience: build an OEM-only descriptor (no typed field, just an oemKey). */
-fun oemPid(key: String, label: String, unit: String, oemKey: String, isCritical: Boolean = false) =
-    PidDescriptor(
-        key = key, label = label, unit = unit,
-        category = PidCategory.OemEnhanced,
-        isCritical = isCritical,
-        oemKey = oemKey, extractor = { null },
-    )
+fun oemPid(
+    key: String,
+    label: String,
+    unit: String,
+    oemKey: String,
+    isCritical: Boolean = false,
+    yHint: ClosedFloatingPointRange<Double>? = defaultYHintForUnit(unit),
+) = PidDescriptor(
+    key = key, label = label, unit = unit,
+    category = PidCategory.OemEnhanced,
+    isCritical = isCritical,
+    oemKey = oemKey, extractor = { null },
+    yHint = yHint,
+)
+
+/** Default Y-axis hint inferred from a unit string. Returns null for unknown units. */
+private fun defaultYHintForUnit(unit: String): ClosedFloatingPointRange<Double>? = when (unit) {
+    "%" -> 0.0..100.0
+    "0/1" -> 0.0..1.0
+    "°" -> -30.0..30.0
+    "°C" -> 0.0..150.0
+    "rpm" -> 0.0..8000.0
+    "ct" -> 0.0..50.0
+    "kPa" -> 0.0..300.0
+    "Pa" -> -2000.0..2000.0
+    "V" -> 0.0..16.0
+    "mph" -> 0.0..120.0
+    "km/h" -> 0.0..200.0
+    ":1" -> 10.0..18.0
+    "λ" -> 0.5..1.5
+    "g/s" -> 0.0..200.0
+    "L/h" -> 0.0..40.0
+    else -> null
+}
 
 val ALL_PIDS = listOf(
     // ── Engine Core (critical — always shown by default) ─────────────────
-    PidDescriptor("rpm", "ENGINE RPM", "rpm", PidCategory.Engine, isCritical = true) { it.rpm },
-    PidDescriptor("speed", "SPEED", "mph", PidCategory.Engine, isCritical = true) { it.speed },
-    PidDescriptor("coolant", "COOLANT", "°C", PidCategory.Engine, isCritical = true) { it.coolantTemp },
-    PidDescriptor("load", "ENGINE LOAD", "%", PidCategory.Engine, isCritical = true) { it.engineLoad },
-    PidDescriptor("timing", "TIMING ADV", "°", PidCategory.Engine, isCritical = true) { it.timingAdvance },
-    PidDescriptor("oilTemp", "OIL TEMP", "°C", PidCategory.Engine) { it.oilTemp },
+    PidDescriptor("rpm", "ENGINE RPM", "rpm", PidCategory.Engine, isCritical = true, yHint = 0.0..8000.0) { it.rpm },
+    // PID 0D is km/h per OBD-II spec; UnitFormatter converts to mph in Imperial mode.
+    PidDescriptor("speed", "SPEED", "km/h", PidCategory.Engine, isCritical = true, yHint = 0.0..200.0) { it.speed },
+    PidDescriptor("coolant", "COOLANT", "°C", PidCategory.Engine, isCritical = true, yHint = -20.0..120.0) { it.coolantTemp },
+    PidDescriptor("load", "ENGINE LOAD", "%", PidCategory.Engine, isCritical = true, yHint = 0.0..100.0) { it.engineLoad },
+    PidDescriptor("timing", "TIMING ADV", "°", PidCategory.Engine, isCritical = true, yHint = -30.0..60.0) { it.timingAdvance },
+    PidDescriptor("oilTemp", "OIL TEMP", "°C", PidCategory.Engine, yHint = 0.0..150.0) { it.oilTemp },
 
     // ── Fuel System ──────────────────────────────────────────────────────
-    PidDescriptor("map", "MAP", "kPa", PidCategory.Fuel, isCritical = true) { it.fuelPressure },
+    // NOTE: PID 0B is Intake Manifold Absolute Pressure (MAP), not fuel pressure.
+    // The ObdFrame field is mis-named `fuelPressure` for legacy reasons; the
+    // descriptor here correctly labels it as MAP and routes it to Air.
     PidDescriptor("fuelGauge", "FUEL GAUGE", "kPa", PidCategory.Fuel) { it.fuelPressureGauge },
     PidDescriptor("fuelRailVac", "RAIL (vac)", "kPa", PidCategory.Fuel) { it.fuelRailPressureVacuum },
     PidDescriptor("fuelRailGauge", "RAIL (gauge)", "kPa", PidCategory.Fuel) { it.fuelRailGaugePressure },
@@ -124,11 +178,11 @@ val ALL_PIDS = listOf(
     PidDescriptor("fuelRate", "FUEL RATE", "L/h", PidCategory.Fuel) { it.fuelRate },
     PidDescriptor("fuelTiming", "INJ TIMING", "°", PidCategory.Fuel) { it.fuelInjectionTiming },
     PidDescriptor("ethanol", "ETHANOL %", "%", PidCategory.Fuel) { it.ethanolFuelPct },
-    PidDescriptor("commandedAfr", "CMD AFR", ":1", PidCategory.Fuel, isCritical = true) { it.commandedAfr },
+    PidDescriptor("commandedAfr", "CMD AFR", ":1", PidCategory.Fuel, isCritical = true, yHint = 10.0..18.0) { it.commandedAfr },
 
     // ── Fuel Trims (primary + secondary) ────────────────────────────────
-    PidDescriptor("fuelTrim", "STFT B1", "%", PidCategory.FuelTrims, isCritical = true) { it.fuelTrim },
-    PidDescriptor("ltftBank1", "LTFT B1", "%", PidCategory.FuelTrims, isCritical = true) { it.ltftBank1 },
+    PidDescriptor("fuelTrim", "STFT B1", "%", PidCategory.FuelTrims, isCritical = true, yHint = -25.0..25.0) { it.fuelTrim },
+    PidDescriptor("ltftBank1", "LTFT B1", "%", PidCategory.FuelTrims, isCritical = true, yHint = -25.0..25.0) { it.ltftBank1 },
     PidDescriptor("stftBank2", "STFT B2", "%", PidCategory.FuelTrims) { it.stftBank2 },
     PidDescriptor("ltftBank2", "LTFT B2", "%", PidCategory.FuelTrims) { it.ltftBank2 },
     PidDescriptor("secShortB1", "SEC STFT B1/B3", "%", PidCategory.FuelTrims) { it.shortTrimSecondaryB1B3 },
@@ -137,7 +191,7 @@ val ALL_PIDS = listOf(
     PidDescriptor("secLongB2", "SEC LTFT B2/B4", "%", PidCategory.FuelTrims) { it.longTrimSecondaryB2B4 },
 
     // ── Oxygen Sensors (narrow + wide band) ─────────────────────────────
-    PidDescriptor("o2", "O2 B1S1", "V", PidCategory.Oxygen, isCritical = true) { it.o2Voltage },
+    PidDescriptor("o2", "O2 B1S1", "V", PidCategory.Oxygen, isCritical = true, yHint = 0.0..1.1) { it.o2Voltage },
     PidDescriptor("o2DownB1S2", "O2 B1S2", "V", PidCategory.Oxygen) { it.o2DownstreamB1S2 },
     PidDescriptor("o2UpB2S1", "O2 B2S1", "V", PidCategory.Oxygen) { it.o2UpstreamB2S1 },
     PidDescriptor("o2DownB2S2", "O2 B2S2", "V", PidCategory.Oxygen) { it.o2DownstreamB2S2 },
@@ -149,35 +203,61 @@ val ALL_PIDS = listOf(
     PidDescriptor("wb2Current", "WB O2 #2", "mA", PidCategory.Oxygen) { it.widebandO2_2_Current },
 
     // ── Airflow & Load ──────────────────────────────────────────────────
-    PidDescriptor("maf", "MAF", "g/s", PidCategory.Air, isCritical = true) { it.mafRate },
-    PidDescriptor("intake", "INTAKE TEMP", "°C", PidCategory.Air, isCritical = true) { it.intakeTemp },
-    PidDescriptor("barometric", "BARO", "kPa", PidCategory.Air) { it.barometric },
-    PidDescriptor("ambientTemp", "AMBIENT", "°C", PidCategory.Air) { it.ambientTemp },
+    PidDescriptor(
+        "map", "MAP", "kPa", PidCategory.Air, isCritical = true,
+        pressureKind = com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Vacuum,
+        yHint = 0.0..120.0,
+    ) { it.fuelPressure },
+    PidDescriptor("maf", "MAF", "g/s", PidCategory.Air, isCritical = true, yHint = 0.0..200.0) { it.mafRate },
+    PidDescriptor("intake", "INTAKE TEMP", "°C", PidCategory.Air, isCritical = true, yHint = -20.0..120.0,
+        oemKey = "intake_temp_oem") { it.intakeTemp },
+    PidDescriptor(
+        "barometric", "BARO", "kPa", PidCategory.Air,
+        pressureKind = com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Vacuum,
+    ) { it.barometric },
+    PidDescriptor("ambientTemp", "AMBIENT", "°C", PidCategory.Air, oemKey = "ambient_temp_oem") { it.ambientTemp },
     PidDescriptor("absoluteLoad", "ABS LOAD", "%", PidCategory.Air) { it.absoluteLoad },
 
     // ── Throttle & Pedal ────────────────────────────────────────────────
-    PidDescriptor("throttle", "THROTTLE", "%", PidCategory.Pedal, isCritical = true) { it.throttlePos },
-    PidDescriptor("relativeThrottle", "REL TPS", "%", PidCategory.Pedal) { it.relativeThrottle },
-    PidDescriptor("absoluteThrottleB", "TPS B", "%", PidCategory.Pedal) { it.absoluteThrottleB },
-    PidDescriptor("absoluteThrottleC", "TPS C", "%", PidCategory.Pedal) { it.absoluteThrottleC },
-    PidDescriptor("commandedThrottleActuator", "CMD TPS", "%", PidCategory.Pedal) { it.commandedThrottleActuator },
-    PidDescriptor("accelPedal", "APP D", "%", PidCategory.Pedal, isCritical = true) { it.accelPedal },
-    PidDescriptor("accelPedalD", "APP E", "%", PidCategory.Pedal) { it.accelPedalD },
-    PidDescriptor("accelPedalF", "APP F", "%", PidCategory.Pedal) { it.accelPedalF },
-    PidDescriptor("relativeAccelPedal", "APP REL", "%", PidCategory.Pedal) { it.relativeAccelPedal },
+    // THROTTLE — primary Mode 01 0x11 with Honda OEM fallback (DID 0x1107) for
+    // PCMs that don't expose 0x11 over generic mode 01.
+    PidDescriptor(
+        "throttle", "THROTTLE", "%", PidCategory.Pedal,
+        isCritical = true, yHint = 0.0..100.0,
+        oemKey = "throttle_pos_oem",
+    ) { it.throttlePos },
+    PidDescriptor("relativeThrottle", "REL TPS", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.relativeThrottle },
+    PidDescriptor("absoluteThrottleB", "TPS B", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.absoluteThrottleB },
+    PidDescriptor("absoluteThrottleC", "TPS C", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.absoluteThrottleC },
+    PidDescriptor("commandedThrottleActuator", "CMD TPS", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.commandedThrottleActuator },
+    // APP D — Mode 01 0x49 with Honda OEM fallback (DID 0x1108).
+    PidDescriptor(
+        "accelPedal", "APP D", "%", PidCategory.Pedal,
+        isCritical = true, yHint = 0.0..100.0,
+        oemKey = "accel_pedal_oem",
+    ) { it.accelPedal },
+    PidDescriptor("accelPedalD", "APP E", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.accelPedalD },
+    PidDescriptor("accelPedalF", "APP F", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.accelPedalF },
+    PidDescriptor("relativeAccelPedal", "APP REL", "%", PidCategory.Pedal, yHint = 0.0..100.0) { it.relativeAccelPedal },
 
     // ── Emissions / EVAP / EGR ─────────────────────────────────────────
     PidDescriptor("commandedEgr", "EGR CMD", "%", PidCategory.Emissions) { it.commandedEgr },
     PidDescriptor("egrError", "EGR ERROR", "%", PidCategory.Emissions) { it.egrError },
     PidDescriptor("commandedPurge", "PURGE CMD", "%", PidCategory.Emissions) { it.commandedPurge },
-    PidDescriptor("evapPressure", "EVAP PRESS", "Pa", PidCategory.Emissions) { it.evapVaporPressure },
-    PidDescriptor("evapPressureWide", "EVAP (wide)", "Pa", PidCategory.Emissions) { it.evapVaporPressureWide },
+    PidDescriptor(
+        "evapPressure", "EVAP PRESS", "Pa", PidCategory.Emissions,
+        pressureKind = com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Vacuum,
+    ) { it.evapVaporPressure },
+    PidDescriptor(
+        "evapPressureWide", "EVAP (wide)", "Pa", PidCategory.Emissions,
+        pressureKind = com.fullthrottlediag.app.core.units.UnitFormatter.PressureKind.Vacuum,
+    ) { it.evapVaporPressureWide },
 
     // ── Catalyst ────────────────────────────────────────────────────────
-    PidDescriptor("catB1S1", "CAT B1S1", "°C", PidCategory.Catalyst) { it.catTempB1S1 },
-    PidDescriptor("catB2S1", "CAT B2S1", "°C", PidCategory.Catalyst) { it.catTempB2S1 },
-    PidDescriptor("catB1S2", "CAT B1S2", "°C", PidCategory.Catalyst) { it.catTempB1S2 },
-    PidDescriptor("catB2S2", "CAT B2S2", "°C", PidCategory.Catalyst) { it.catTempB2S2 },
+    PidDescriptor("catB1S1", "CAT B1S1", "°C", PidCategory.Catalyst, oemKey = "cat_temp_b1s1") { it.catTempB1S1 },
+    PidDescriptor("catB2S1", "CAT B2S1", "°C", PidCategory.Catalyst, oemKey = "cat_temp_b2s1") { it.catTempB2S1 },
+    PidDescriptor("catB1S2", "CAT B1S2", "°C", PidCategory.Catalyst, oemKey = "cat_temp_b1s2") { it.catTempB1S2 },
+    PidDescriptor("catB2S2", "CAT B2S2", "°C", PidCategory.Catalyst, oemKey = "cat_temp_b2s2") { it.catTempB2S2 },
 
     // ── Turbo / Boost / CAC / EGT / DPF ────────────────────────────────
     PidDescriptor("boostCmd", "BOOST CMD", "kPa", PidCategory.Turbo) { it.boostPressureCommanded },
@@ -191,11 +271,29 @@ val ALL_PIDS = listOf(
     PidDescriptor("dpfTemp", "DPF TEMP", "°C", PidCategory.Turbo) { it.dpfTemp },
 
     // ── Torque ──────────────────────────────────────────────────────────
-    PidDescriptor("driverDemand", "DRV DEMAND", "%", PidCategory.Torque) { it.driverDemandTorque },
-    PidDescriptor("actualTorque", "ACT TORQUE", "%", PidCategory.Torque) { it.actualEngineTorque },
+    // Mode 01 0x61 / 0x62 are commonly NOT supported on Honda PCMs — falls
+    // through to Honda OEM DIDs 0x110F / 0x1110 (Nm) when configured.
+    PidDescriptor(
+        "driverDemand", "DRV DEMAND", "%", PidCategory.Torque,
+        yHint = 0.0..100.0,
+        oemKey = "engine_torque_desired",
+    ) { it.driverDemandTorque },
+    PidDescriptor(
+        "actualTorque", "ACT TORQUE", "%", PidCategory.Torque,
+        yHint = 0.0..100.0,
+        oemKey = "engine_torque_actual",
+    ) { it.actualEngineTorque },
+    // PID 0xA4 — actual gear (numeric ratio for stepped autos, ratio for CVTs).
+    // Many vehicles report this on Mode 01 even when they don't expose torque
+    // intervention PIDs, so it's worth surfacing as a tile.
+    PidDescriptor(
+        "transGear", "GEAR", "ratio", PidCategory.Torque,
+        yHint = 0.0..10.0,
+        oemKey = "trans_gear_actual",
+    ) { it.transmissionGear },
 
     // ── Electrical ──────────────────────────────────────────────────────
-    PidDescriptor("voltage", "BATTERY", "V", PidCategory.Electrical, isCritical = true) { it.voltage },
+    PidDescriptor("voltage", "BATTERY", "V", PidCategory.Electrical, isCritical = true, yHint = 10.0..16.0) { it.voltage },
 
     // ── Runtime / MIL / Odometer ────────────────────────────────────────
     PidDescriptor("runTime", "RUN TIME", "s", PidCategory.Runtime) { it.runTime },
@@ -211,27 +309,71 @@ val ALL_PIDS = listOf(
     PidDescriptor("hybridLife", "HYBRID LIFE", "%", PidCategory.Hybrid) { it.hybridBatteryLife },
     PidDescriptor("def", "DEF LEVEL", "%", PidCategory.Hybrid) { it.dieselExhaustFluid },
 
-    // ── OEM Enhanced (mode 22). Values from active OemPidProvider. ──────
-    oemPid("misfireCyl1", "MISFIRE C1", "ct", "misfire_cyl_1"),
-    oemPid("misfireCyl2", "MISFIRE C2", "ct", "misfire_cyl_2"),
-    oemPid("misfireCyl3", "MISFIRE C3", "ct", "misfire_cyl_3"),
-    oemPid("misfireCyl4", "MISFIRE C4", "ct", "misfire_cyl_4"),
-    oemPid("misfireCyl5", "MISFIRE C5", "ct", "misfire_cyl_5"),
-    oemPid("misfireCyl6", "MISFIRE C6", "ct", "misfire_cyl_6"),
-    oemPid("misfireCyl7", "MISFIRE C7", "ct", "misfire_cyl_7"),
-    oemPid("misfireCyl8", "MISFIRE C8", "ct", "misfire_cyl_8"),
-    oemPid("camIntakeB1Desired", "CAM INT DES", "°", "cam_intake_b1_desired"),
-    oemPid("camIntakeB1Actual",  "CAM INT ACT", "°", "cam_intake_b1_actual"),
-    oemPid("camExhaustB1Actual", "CAM EXH ACT", "°", "cam_exhaust_b1_actual"),
-    oemPid("boostDesired",       "BOOST DES",   "kPa", "boost_desired"),
-    oemPid("boostActualOem",     "BOOST ACT (OEM)", "kPa", "boost_actual"),
-    oemPid("wastegateCmd",       "WG CMD (OEM)", "%",   "wastegate_cmd"),
-    oemPid("knockRetard",        "KNOCK RETARD", "°",  "knock_retard"),
-    oemPid("wheelSpeedLf", "WHEEL LF", "mph", "wheel_speed_lf"),
-    oemPid("wheelSpeedRf", "WHEEL RF", "mph", "wheel_speed_rf"),
-    oemPid("wheelSpeedLr", "WHEEL LR", "mph", "wheel_speed_lr"),
-    oemPid("wheelSpeedRr", "WHEEL RR", "mph", "wheel_speed_rr"),
-    oemPid("mdsActive",    "MDS",       "0/1", "mds_active"),
+    // ── OEM Enhanced (Mode 22). Values come from the active OemPidProvider. ──
+    // One entry per logical parameter. The filter in orderedLivePids hides any
+    // entry whose oemKey is not in the active provider's pid set, so only the
+    // tiles relevant to the connected make are ever shown.
+    oemPid("misfireCyl1",        "MISFIRE C1",      "ct",    "misfire_cyl_1"),
+    oemPid("misfireCyl2",        "MISFIRE C2",      "ct",    "misfire_cyl_2"),
+    oemPid("misfireCyl3",        "MISFIRE C3",      "ct",    "misfire_cyl_3"),
+    oemPid("misfireCyl4",        "MISFIRE C4",      "ct",    "misfire_cyl_4"),
+    oemPid("misfireCyl5",        "MISFIRE C5",      "ct",    "misfire_cyl_5"),
+    oemPid("misfireCyl6",        "MISFIRE C6",      "ct",    "misfire_cyl_6"),
+    oemPid("misfireCyl7",        "MISFIRE C7",      "ct",    "misfire_cyl_7"),
+    oemPid("misfireCyl8",        "MISFIRE C8",      "ct",    "misfire_cyl_8"),
+    oemPid("camIntakeB1Desired", "CAM INT DES",     "°",     "cam_intake_b1_desired"),
+    oemPid("camIntakeB1Actual",  "CAM INT ACT",     "°",     "cam_intake_b1_actual"),
+    oemPid("camIntakeB2Desired", "CAM INT B2 DES",  "°",     "cam_intake_b2_desired"),
+    oemPid("camIntakeB2Actual",  "CAM INT B2 ACT",  "°",     "cam_intake_b2_actual"),
+    oemPid("camExhaustB1Actual", "CAM EXH ACT",     "°",     "cam_exhaust_b1_actual"),
+    oemPid("camExhaustB1Desired","CAM EXH DES",     "°",     "cam_exhaust_b1_desired"),
+    oemPid("camCrankCorrelation","CAM/CRANK ERR",   "°",     "cam_crank_correlation"),
+    oemPid("boostDesired",       "BOOST DES",       "kPa",   "boost_desired"),
+    oemPid("boostActualOem",     "BOOST ACT (OEM)", "kPa",   "boost_actual"),
+    oemPid("boostModelOem",      "BOOST MODEL",     "kPa",   "boost_model"),
+    oemPid("wastegateCmd",       "WG CMD (OEM)",    "%",     "wastegate_cmd"),
+    oemPid("wastegatePosition",  "WG POSITION",     "%",     "wastegate_position"),
+    oemPid("knockRetard",        "KNOCK RETARD",    "°",     "knock_retard"),
+    oemPid("knockRetardB1",      "KNOCK B1",        "°",     "knock_retard_b1"),
+    oemPid("knockRetardB2",      "KNOCK B2",        "°",     "knock_retard_b2"),
+    oemPid("lambdaActualB1",     "λ ACT B1",        "λ",     "lambda_actual_b1"),
+    oemPid("lambdaCommandedB1",  "λ CMD B1",        "λ",     "lambda_commanded_b1"),
+    oemPid("wheelSpeedLf",       "WHEEL LF",        "mph",   "wheel_speed_lf"),
+    oemPid("wheelSpeedRf",       "WHEEL RF",        "mph",   "wheel_speed_rf"),
+    oemPid("wheelSpeedLr",       "WHEEL LR",        "mph",   "wheel_speed_lr"),
+    oemPid("wheelSpeedRr",       "WHEEL RR",        "mph",   "wheel_speed_rr"),
+    oemPid("hpfpActual",         "HPFP ACT",        "kPa",   "hpfp_actual"),
+    oemPid("hpfpDesired",        "HPFP DES",        "kPa",   "hpfp_desired"),
+    oemPid("transGearActual",    "TRANS GEAR ACT",  "gear",  "trans_gear_actual"),
+    oemPid("transGearCommanded", "TRANS GEAR CMD",  "gear",  "trans_gear_commanded"),
+    oemPid("transOilTemp",       "TRANS OIL TEMP",  "°C",    "trans_oil_temp"),
+    oemPid("transInputSpeed",    "TRANS IN",        "rpm",   "trans_input_rpm"),
+    oemPid("transOutputSpeed",   "TRANS OUT",       "rpm",   "trans_output_rpm"),
+    oemPid("cvtRatio",           "CVT RATIO",       "ratio", "cvt_ratio"),
+    oemPid("cvtTemp",            "CVT TEMP",        "°C",    "cvt_temp"),
+    oemPid("cvtLinePressure",    "CVT LINE PRESS",  "kPa",   "cvt_line_pressure"),
+    oemPid("vvelActual",         "VVEL ACT",        "°",     "vvel_actual"),
+    oemPid("idleAirControl",     "IAC POS",         "%",     "idle_air_control_position"),
+    oemPid("coolingFanDuty",     "FAN DUTY",        "%",     "cooling_fan_duty"),
+    oemPid("oilTempDme",         "OIL TEMP (DME)",  "°C",    "oil_temp_dme"),
+    oemPid("ficmInjectionPw",    "FICM PW",         "µs",    "ficm_injection_pulse_width"),
+    oemPid("ficmSupplyVoltage",  "FICM SUPPLY",     "V",     "ficm_supply_voltage"),
+    oemPid("mdsActive",          "MDS ACTIVE",      "0/1",   "mds_active"),
+    oemPid("vtecEngaged",        "VTEC ENGAGED",    "0/1",   "vtec_engaged"),
+    oemPid("ftpKpa",             "FUEL TANK PRESS", "kPa",   "ftp_kpa"),
+    oemPid("rearTorquePct",      "REAR TORQUE",     "%",     "rear_torque_pct"),
+    oemPid("engineTorqueActual", "TORQUE ACT (OEM)","Nm",    "engine_torque_actual"),
+    oemPid("engineTorqueDesired","TORQUE DES (OEM)","Nm",    "engine_torque_desired"),
+    oemPid("maintenanceMinder",  "MAINT MINDER",    "code",  "maintenance_minder_code"),
+    oemPid("oilLifePercent",     "OIL LIFE",        "%",     "oil_life_percent"),
+    oemPid("ambientTempOem",     "AMBIENT (OEM)",   "°C",    "ambient_temp_oem"),
+    oemPid("intakeTempOem",      "INTAKE (OEM)",    "°C",    "intake_temp_oem"),
+    oemPid("throttlePosOem",     "THROTTLE (OEM)",  "%",     "throttle_pos_oem"),
+    oemPid("accelPedalOem",      "ACCEL PEDAL(OEM)","°",     "accel_pedal_oem"),
+    oemPid("catTempB1S1Oem",     "CAT B1S1 (OEM)",  "°C",    "cat_temp_b1s1"),
+    oemPid("catTempB2S1Oem",     "CAT B2S1 (OEM)",  "°C",    "cat_temp_b2s1"),
+    oemPid("catTempB1S2Oem",     "CAT B1S2 (OEM)",  "°C",    "cat_temp_b1s2"),
+    oemPid("catTempB2S2Oem",     "CAT B2S2 (OEM)",  "°C",    "cat_temp_b2s2"),
 )
 
 /** PIDs for a given visual category, preserving their order in [ALL_PIDS]. */
@@ -255,11 +397,16 @@ private val snakeCaseJson = Json {
 
 @HiltViewModel
 class DiagnosticHubViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val workflowManager: DiagnosticWorkflowManager,
     private val obdService: ObdBluetoothService,
     private val diagRepo: DiagnosticRepository,
     private val operatingStateWindows: OperatingStateWindowAccumulator,
+    private val connectionPrefs: com.fullthrottlediag.app.core.connection.ConnectionPreferences,
 ) : ViewModel() {
+
+    private val usbManager: UsbManager
+        get() = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
 
     // ── Re-exposed workflow state ────────────────────────────────────────────
 
@@ -284,24 +431,25 @@ class DiagnosticHubViewModel @Inject constructor(
      *  "Connect to Vehicle" button looking unresponsive. */
     val lastConnectError: StateFlow<String?> = obdService.lastError
 
+    /**
+     * Year + Make + Model header text. Resolves from:
+     *   1. The sticky [DiagnosticWorkflowManager.identifiedVehicle] cache — set
+     *      the moment the workflow enters VehicleIdentified and held until the
+     *      next `returnToIdle()`. Survives state transitions all the way through
+     *      LiveDataActive / Paused / Reconnecting / SessionReview.
+     *   2. The cached session row — covers app cold-starts where the workflow
+     *      manager is back at Idle but a session is being reopened.
+     *
+     * Returns "" when nothing is known yet so callers can fall back to a static
+     * placeholder ("VEHICLE DIAGNOSTICS") via `takeIf { it.isNotBlank() }`.
+     */
     val vehicleLabel: String
-        get() {
-            val ws = workflowManager.state.value
-            return when (ws) {
-                is WorkflowState.VehicleIdentified -> "${ws.year} ${ws.make} ${ws.model}"
-                is WorkflowState.LiveDataActive,
-                is WorkflowState.AiAnalysisRunning,
-                is WorkflowState.SessionReview,
-                is WorkflowState.SessionClosed -> {
-                    val sid = ws.sessionId ?: return "Vehicle"
-                    runCatching { diagRepo.getCachedSession(sid) }.getOrNull()?.let { s ->
-                        "${s.vehicleYear} ${s.vehicleMake} ${s.vehicleModel}".trim()
-                            .ifBlank { s.title }
-                    } ?: "Session #$sid"
-                }
-                else -> "Vehicle"
-            }
-        }
+        get() = resolveVehicleLabel(workflowManager, diagRepo)
+
+    /** Sticky identified-vehicle stream — collect this in Composables that need
+     *  the YYYY MAKE MODEL header to update reactively. */
+    val identifiedVehicle: StateFlow<com.fullthrottlediag.app.core.diagnostics.IdentifiedVehicle?> =
+        workflowManager.identifiedVehicle
 
     // ── Live OBD data ────────────────────────────────────────────────────────
 
@@ -409,6 +557,7 @@ class DiagnosticHubViewModel @Inject constructor(
     private var frameCollectionJob: Job? = null
     private var aiRefreshJob: Job? = null
     private var lastPostAt = 0L
+    private var consecutiveReadingNetworkErrors = 0
 
     init {
         // Phase 5 — pick up any pending graph group routed from Leroy.
@@ -453,6 +602,36 @@ class DiagnosticHubViewModel @Inject constructor(
         viewModelScope.launch { obdService.disconnect() }
     }
 
+    // ── USB OTG ──────────────────────────────────────────────────────────────
+
+    val usbAttachTick: StateFlow<Int> = obdService.usbAttachTick
+
+    val preferUsb: StateFlow<Boolean> = connectionPrefs.preferUsb
+
+    fun availableUsbDevices(): List<UsbDevice> =
+        UsbSerialProber.getDefaultProber().findAllDrivers(usbManager).map { it.device }
+
+    fun hasUsbPermission(device: UsbDevice): Boolean =
+        usbManager.hasPermission(device)
+
+    fun connectUsb(device: UsbDevice) {
+        val tag = "UsbObd"
+        Timber.tag(tag).i("connectUsb requested — ${device.productName ?: device.deviceName}")
+        val ws = workflowManager.state.value
+        viewModelScope.launch {
+            val isActive = ws is WorkflowState.LiveDataActive ||
+                ws is WorkflowState.SessionReview ||
+                ws is WorkflowState.SessionClosed ||
+                ws is WorkflowState.AiAnalysisRunning
+            if (isActive || obdService.state.value != ObdBluetoothService.BtState.Disconnected) {
+                workflowManager.returnToIdle()
+                obdService.disconnect()
+            }
+            obdService.connectUsb(device)
+        }
+        startCollecting()
+    }
+
     fun confirmVehicle(make: String, model: String, year: Int, vin: String?) {
         workflowManager.confirmVehicle(make, model, year, vin)
     }
@@ -478,6 +657,7 @@ class DiagnosticHubViewModel @Inject constructor(
         _isRecording.value = false
         _recordingSampleCount.value = 0
         _aiSummary.value = AiSummaryState.Idle
+        consecutiveReadingNetworkErrors = 0
         operatingStateWindows.reset()
         workflowManager.returnToIdle()
     }
@@ -614,8 +794,12 @@ class DiagnosticHubViewModel @Inject constructor(
                 _activeAlerts.value = alerts.filter { it.id !in dismissedAlertIds }
                 _diagnosticFacts.value = facts
 
-                val sessionId = workflowState.value.sessionId
-                if (sessionId != null) {
+                val ws = workflowState.value
+                val sessionId = ws.sessionId
+                val isActiveSession = ws is WorkflowState.LiveDataActive ||
+                    ws is WorkflowState.AiAnalysisRunning ||
+                    ws is WorkflowState.LeroyActive
+                if (sessionId != null && isActiveSession) {
                     _isRecording.value = true
                     val analysisActive = _aiSummary.value.let {
                         it is AiSummaryState.Loading || it is AiSummaryState.Streaming
@@ -625,9 +809,28 @@ class DiagnosticHubViewModel @Inject constructor(
                         if (now - lastPostAt >= READING_POST_INTERVAL_MS) {
                             lastPostAt = now
                             val readiness = baselineScan.value?.readinessMonitors
-                            when (diagRepo.addReading(sessionId, frame.toAddReadingRequest(readiness))) {
-                                is FtdResult.Success -> workflowManager.onReadingPosted()
-                                is FtdResult.Error -> Timber.tag("Hub").w("addReading failed")
+                            when (val result = diagRepo.addReading(sessionId, frame.toAddReadingRequest(readiness))) {
+                                is FtdResult.Success -> {
+                                    consecutiveReadingNetworkErrors = 0
+                                    workflowManager.onReadingPosted()
+                                }
+                                is FtdResult.Error -> {
+                                    Timber.tag("Hub").w("addReading failed sessionId=$sessionId code=${result.code} kind=${result.kind}: ${result.message}")
+                                    when {
+                                        result.code == 404 -> {
+                                            Timber.tag("Hub").e("Session $sessionId not found on server (404) — moving to session review")
+                                            workflowManager.endSession()
+                                        }
+                                        result.kind == FtdResult.Error.Kind.NETWORK -> {
+                                            consecutiveReadingNetworkErrors++
+                                            if (consecutiveReadingNetworkErrors >= NETWORK_ERROR_PAUSE_THRESHOLD) {
+                                                Timber.tag("Hub").e("$consecutiveReadingNetworkErrors consecutive network errors posting to session $sessionId — moving to session review")
+                                                workflowManager.endSession()
+                                            }
+                                        }
+                                        else -> {}
+                                    }
+                                }
                                 else -> {}
                             }
                         }

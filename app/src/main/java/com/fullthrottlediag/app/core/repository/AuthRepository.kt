@@ -109,7 +109,45 @@ class AuthRepository @Inject constructor(
             }
         } catch (e: Exception) {
             Timber.tag("Auth").e(e, "fetchMe network error")
+            // Network unreachable — fall back to JWT claims so role-based nav
+            // and feature flags still work correctly while offline.
+            if (_currentUser.value == null) {
+                parseJwtUser()?.let {
+                    _currentUser.value = it
+                    syncTelemetryUser(it)
+                    Timber.tag("Auth").i("fetchMe offline fallback — using JWT claims for user=${it.username} role=${it.role}")
+                }
+            }
             FtdResult.Error(e.message ?: "Network error")
+        }
+    }
+
+    /**
+     * Decode the stored JWT payload (no signature verification needed — we only
+     * use it as a UI fallback when the network is unavailable). Returns null if
+     * the token is missing or unparseable.
+     */
+    private fun parseJwtUser(): User? {
+        return try {
+            val token = tokenStore.getToken() ?: return null
+            val parts = token.split(".")
+            if (parts.size < 2) return null
+            val payloadBytes = android.util.Base64.decode(
+                parts[1],
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING,
+            )
+            val json = org.json.JSONObject(String(payloadBytes))
+            User(
+                id       = json.getInt("id"),
+                shopId   = if (json.isNull("shopId")) null else json.getInt("shopId"),
+                username = json.getString("username"),
+                displayName = json.optString("displayName").takeIf { it.isNotBlank() },
+                role     = json.getString("role"),
+                // shopFeatures not in JWT; let the User model / MainActivity override handle it
+            )
+        } catch (e: Exception) {
+            Timber.tag("Auth").w(e, "JWT payload parse failed — currentUser stays null")
+            null
         }
     }
 

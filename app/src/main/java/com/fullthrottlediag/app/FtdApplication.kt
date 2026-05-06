@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.fullthrottlediag.app.core.bt.oem.db.OemPidDatabase
 import com.fullthrottlediag.app.core.telemetry.CrashReporter
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.core.telemetry.FtdTimberTree
@@ -37,6 +38,8 @@ class FtdApplication : Application() {
             buildNumber   = BuildConfig.BUILD_NUMBER,
             applicationId = BuildConfig.APPLICATION_ID,
         )
+
+        OemPidDatabase.init(this)
 
         // Install the crash capture + drain pipeline. We pull CrashReporter
         // through a Hilt EntryPoint because Application.onCreate runs before

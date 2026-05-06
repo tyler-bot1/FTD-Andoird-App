@@ -1,7 +1,9 @@
 package com.fullthrottlediag.app.ui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
@@ -47,6 +49,7 @@ fun FtdBottomNavBar(
         NavigationBar(
             tonalElevation = 0.dp,
             containerColor = FtdGray900,
+            windowInsets = WindowInsets(0),
         ) {
             items.forEach { item ->
                 val selected = currentRoute == item.screen.route
@@ -106,18 +109,20 @@ fun FtdBottomNavBar(
         }
 
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
             color = FtdGray950,
         ) {
             Text(
                 text = "build ${BuildConfig.BUILD_NUMBER}",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 4.dp),
+                    .padding(vertical = 3.dp),
                 textAlign = TextAlign.Center,
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
-                color = FtdGray400.copy(alpha = 0.35f),
+                color = FtdGray400.copy(alpha = 0.65f),
             )
         }
     }

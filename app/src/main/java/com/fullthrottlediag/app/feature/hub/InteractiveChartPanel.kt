@@ -153,14 +153,30 @@ fun InteractiveChartPanel(
 
             Spacer(Modifier.height(8.dp))
 
-            val chartSeries = remember(frameHistory, selectedPids) {
+            val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
+            val chartSeries = remember(frameHistory, selectedPids, unitSystem) {
                 selectedPids.mapNotNull { key ->
                     val pid = ALL_PIDS.find { it.key == key } ?: return@mapNotNull null
+                    val convertedValues = frameHistory.map {
+                        com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+                            value = pid.extract(it),
+                            sourceUnit = pid.unit,
+                            system = unitSystem,
+                            pressureKind = pid.pressureKind,
+                        ).value
+                    }
+                    val displayUnit = com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+                        value = 0.0,
+                        sourceUnit = pid.unit,
+                        system = unitSystem,
+                        pressureKind = pid.pressureKind,
+                    ).unit
                     ChartSeries(
                         label = pid.label,
-                        unit = pid.unit,
+                        unit = displayUnit,
                         color = PID_COLORS[key] ?: FtdAmber,
-                        values = frameHistory.map { pid.extract(it) },
+                        values = convertedValues,
+                        yHint = pid.yHint,
                     )
                 }
             }

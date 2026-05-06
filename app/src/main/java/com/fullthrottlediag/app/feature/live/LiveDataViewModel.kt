@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.bt.ObdFrame
+import com.fullthrottlediag.app.core.bt.oem.OemPid
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticAlert
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticRuleEngine
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticWorkflowManager
@@ -17,8 +18,10 @@ import com.fullthrottlediag.app.core.diagnostics.sessionId
 import com.fullthrottlediag.app.core.repository.DiagnosticRepository
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.feature.hub.ALL_PIDS
+import com.fullthrottlediag.app.feature.hub.GroupCategory
 import com.fullthrottlediag.app.feature.hub.PendingGraphGroupBus
 import com.fullthrottlediag.app.feature.hub.PidCategory
+import com.fullthrottlediag.app.feature.hub.PidDescriptor
 import com.fullthrottlediag.app.feature.hub.PidGroup
 import com.fullthrottlediag.app.feature.hub.PidGroups
 import com.fullthrottlediag.app.feature.hub.availablePidKeys
@@ -32,16 +35,30 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
 
 private const val FIRST_FRAME_TIMEOUT_MS = 20_000L
-private const val LIVE_HISTORY_WINDOW_MS = 60_000L
 
 /** Max frames kept per clip (memory + UI). */
 private const val MAX_RECORDED_FRAMES = 2_000
+
+/**
+ * Safety ceiling for the in-memory session buffer. At ~2 frames/s typical
+ * poll cadence this allows ~7 hours of continuous recording before the
+ * oldest samples start dropping. Not tied to any display window.
+ */
+private const val MAX_SESSION_FRAMES = 50_000
+
+enum class GraphTimeRange(val label: String, val windowMs: Long) {
+    ONE_MIN("1m", 60_000L),
+    FIVE_MIN("5m", 300_000L),
+    FIFTEEN_MIN("15m", 900_000L),
+    ALL_SESSION("All", Long.MAX_VALUE),
+}
 
 sealed class PidStatus {
     data object Waiting : PidStatus()
@@ -49,6 +66,28 @@ sealed class PidStatus {
     data object NoData : PidStatus()
     data object Unsupported : PidStatus()
 }
+
+enum class PidAuditStatus { Responding, NoData, Unsupported, Waiting }
+
+enum class PidNotDisplayedReason {
+    NotSelected, Unsupported, NoResponse, Regressed, OemOnly, None,
+}
+
+enum class PidExpectedStatus { Expected, NotEquipped, OemOnly, Unknown }
+
+data class PidAuditEntry(
+    val pidKey: String,
+    val pidHex: String?,
+    val category: PidCategory? = null,
+    val requestCount: Int = 0,
+    val successCount: Int = 0,
+    val failCount: Int = 0,
+    val lastValue: Double? = null,
+    val lastSuccessTimestamp: Long = 0L,
+    val status: PidAuditStatus = PidAuditStatus.Waiting,
+    val notDisplayedReason: PidNotDisplayedReason = PidNotDisplayedReason.None,
+    val expectedStatus: PidExpectedStatus = PidExpectedStatus.Unknown,
+)
 
 private val MODE_01_PID_BY_KEY: Map<String, String> = mapOf(
     "load" to "04",
@@ -132,14 +171,107 @@ fun statusForPidReading(
     return if (value != null) PidStatus.Responding else PidStatus.NoData
 }
 
-fun trimFramesToWindow(frames: List<ObdFrame>, windowMs: Long = LIVE_HISTORY_WINDOW_MS): List<ObdFrame> {
+/** Display-only filter — returns frames within the given millisecond window from the newest sample. */
+fun trimFramesToWindow(frames: List<ObdFrame>, windowMs: Long = 60_000L): List<ObdFrame> {
     val newest = frames.lastOrNull()?.timestamp ?: return emptyList()
     val cutoff = newest - windowMs
     return frames.filter { it.timestamp >= cutoff }
 }
 
-private fun latestPidValues(frame: ObdFrame?): Map<String, Double?> =
-    ALL_PIDS.associate { it.key to frame?.let(it::extract) }
+/** Filters the session buffer to the selected [GraphTimeRange]. Pure function for testability. */
+fun filterFramesForDisplay(frames: List<ObdFrame>, range: GraphTimeRange): List<ObdFrame> {
+    if (range == GraphTimeRange.ALL_SESSION || frames.isEmpty()) return frames
+    val newest = frames.last().timestamp
+    val cutoff = newest - range.windowMs
+    return frames.filter { it.timestamp >= cutoff }
+}
+
+fun orderedLivePids(
+    visiblePidKeys: Set<String>,
+    descriptors: List<PidDescriptor> = ALL_PIDS,
+    liveValues: Map<String, Double?>,
+    pidStatusMap: Map<String, PidStatus>,
+    activeOnly: Boolean,
+    activeOemKeys: Set<String> = emptySet(),
+    rejectedOemKeys: Set<String> = emptySet(),
+): List<PidDescriptor> {
+    val visible = descriptors.filter { pid ->
+        if (pid.oemKey != null && pid.oemKey in rejectedOemKeys) return@filter false
+        if (pid.category == PidCategory.OemEnhanced) {
+            return@filter pid.oemKey != null && pid.oemKey in activeOemKeys
+        }
+        if (pid.key !in visiblePidKeys) return@filter false
+        if (pid.oemKey != null) return@filter pid.oemKey in activeOemKeys
+        true
+    }
+    val filtered = if (activeOnly) {
+        visible.filter { liveValues[it.key] != null }
+    } else {
+        visible
+    }
+    val originalOrder = descriptors.mapIndexed { index, pid -> pid.key to index }.toMap()
+    return filtered.sortedWith(
+        compareByDescending<PidDescriptor> { liveValues[it.key] != null }
+            .thenBy { pidStatusRank(pidStatusMap[it.key]) }
+            .thenBy { originalOrder[it.key] ?: Int.MAX_VALUE },
+    )
+}
+
+data class LivePidSection(
+    val category: PidCategory,
+    val pids: List<PidDescriptor>,
+)
+
+fun categorizedLivePidSections(
+    visiblePidKeys: Set<String>,
+    descriptors: List<PidDescriptor> = ALL_PIDS,
+    liveValues: Map<String, Double?>,
+    pidStatusMap: Map<String, PidStatus>,
+    activeOnly: Boolean,
+    activeOemKeys: Set<String> = emptySet(),
+    rejectedOemKeys: Set<String> = emptySet(),
+): List<LivePidSection> {
+    val ordered = orderedLivePids(
+        visiblePidKeys = visiblePidKeys,
+        descriptors = descriptors,
+        liveValues = liveValues,
+        pidStatusMap = pidStatusMap,
+        activeOnly = activeOnly,
+        activeOemKeys = activeOemKeys,
+        rejectedOemKeys = rejectedOemKeys,
+    )
+    return PidCategory.values()
+        .sortedBy { it.order }
+        .mapNotNull { category ->
+            val categoryPids = ordered.filter { it.category == category }
+            if (categoryPids.isEmpty()) null else LivePidSection(category, categoryPids)
+        }
+}
+
+data class GraphPresetSection(
+    val category: GroupCategory,
+    val groups: List<PidGroup>,
+)
+
+fun graphPresetSections(groups: List<PidGroup> = PidGroups.ALL): List<GraphPresetSection> =
+    GroupCategory.values().mapNotNull { category ->
+        val categoryGroups = groups.filter { it.category == category }
+        if (categoryGroups.isEmpty()) null else GraphPresetSection(category, categoryGroups)
+    }
+
+private fun pidStatusRank(status: PidStatus?): Int = when (status) {
+    PidStatus.Responding -> 0
+    PidStatus.Waiting -> 1
+    PidStatus.NoData -> 2
+    PidStatus.Unsupported -> 3
+    null -> 4
+}
+
+private fun latestPidValues(frame: ObdFrame?): Map<String, Double?> {
+    val base = ALL_PIDS.associate { it.key to frame?.let(it::extract) }
+    val oem: Map<String, Double?> = frame?.oemValues ?: emptyMap()
+    return base + oem
+}
 
 private fun pidStatusesForFrame(
     frame: ObdFrame?,
@@ -167,11 +299,20 @@ class LiveDataViewModel @Inject constructor(
 
     /** Visibility state for the LIST view tiles — respects the tech's "Manage PIDs" preset. */
     val pidVisibility: StateFlow<PidVisibilityState> = pidPreferences.state
+    val showGraphPidPresets: StateFlow<Boolean> = pidPreferences.showGraphPidPresets
 
     fun togglePidVisibility(key: String) = pidPreferences.togglePid(key)
     fun toggleCategoryVisibility(category: PidCategory) = pidPreferences.toggleCategory(category)
     fun resetPidVisibility() = pidPreferences.resetToDefault()
     fun showAllPids() = pidPreferences.showAll()
+    fun setShowGraphPidPresets(show: Boolean) = pidPreferences.setShowGraphPidPresets(show)
+
+    private val _showActivePidsOnly = MutableStateFlow(false)
+    val showActivePidsOnly: StateFlow<Boolean> = _showActivePidsOnly.asStateFlow()
+
+    fun toggleActivePidsOnly() {
+        _showActivePidsOnly.value = !_showActivePidsOnly.value
+    }
 
     val bluetoothState: StateFlow<ObdBluetoothService.BtState> = obdService.state
     val connectError: StateFlow<String?> = obdService.lastError
@@ -201,6 +342,18 @@ class LiveDataViewModel @Inject constructor(
     private val _frameHistory = MutableStateFlow<List<ObdFrame>>(emptyList())
     val frameHistory: StateFlow<List<ObdFrame>> = _frameHistory.asStateFlow()
 
+    private val _graphTimeRange = MutableStateFlow(GraphTimeRange.FIVE_MIN)
+    val graphTimeRange: StateFlow<GraphTimeRange> = _graphTimeRange.asStateFlow()
+
+    private val _chartFrames = MutableStateFlow<List<ObdFrame>>(emptyList())
+    val chartFrames: StateFlow<List<ObdFrame>> = _chartFrames.asStateFlow()
+
+    private val _liveStreamStale = MutableStateFlow(false)
+    val liveStreamStale: StateFlow<Boolean> = _liveStreamStale.asStateFlow()
+
+    private val _pidAudit = MutableStateFlow<Map<String, PidAuditEntry>>(emptyMap())
+    val pidAudit: StateFlow<Map<String, PidAuditEntry>> = _pidAudit.asStateFlow()
+
     /**
      * PID keys that have produced at least one non-null reading this session.
      * Used by the LIST view to hide tiles that the ECU never answers — e.g.
@@ -213,20 +366,69 @@ class LiveDataViewModel @Inject constructor(
     private val _supportedPidKeys = MutableStateFlow<Set<String>>(emptySet())
     val supportedPidKeys: StateFlow<Set<String>> = _supportedPidKeys.asStateFlow()
 
-    /** Phase 2 — DTC-driven graph group suggestion (mirrors DiagnosticHubViewModel). */
+    /** oemKey strings supported by the active OEM provider. Empty when no provider is active.
+     *  Used to filter the OEM tile list — only show tiles whose oemKey is in this set. */
+    val activeOemKeys: StateFlow<Set<String>> = obdService.oemStatus
+        .map { it.activeOemKeys }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** oemKeys permanently rejected via NRC or repeated NODATA. Tiles for these are hidden. */
+    val rejectedOemKeys: StateFlow<Set<String>> = obdService.oemStatus
+        .map { it.rejectedOemKeys }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** True while the OEM capability probe is running. UI shows "checking..." placeholder. */
+    val oemProbing: StateFlow<Boolean> = obdService.oemStatus
+        .map { it.probing }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /**
+     * OBDb-sourced PidDescriptors synthesized at runtime for any oemKey that doesn't
+     * already exist in ALL_PIDS. These cover the ~116 F-150 OBDb commands (and other
+     * vehicles) whose oemKey names differ from the static hand-coded list.
+     * The extractor reads straight from ObdFrame.oemValues.
+     */
+    val dynamicOemDescriptors: StateFlow<List<PidDescriptor>> = obdService.oemStatus
+        .map { status ->
+            val existingKeys = ALL_PIDS.mapNotNull { it.oemKey }.toSet()
+            status.activePids
+                .filter { it.oemKey !in existingKeys }
+                .distinctBy { it.oemKey }
+                .map { oem ->
+                    PidDescriptor(
+                        key = oem.oemKey,
+                        label = oem.label.take(30),
+                        unit = oem.unit,
+                        category = PidCategory.OemEnhanced,
+                        oemKey = oem.oemKey,
+                        extractor = { frame -> frame.oemValues[oem.oemKey] },
+                    )
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * ALL_PIDS merged with any dynamic OBDb descriptors. Use this everywhere instead
+     * of ALL_PIDS directly so that OBDb vehicle coverage surfaces as live tiles.
+     */
+    val allDescriptors: StateFlow<List<PidDescriptor>> = dynamicOemDescriptors
+        .map { dynamic -> ALL_PIDS + dynamic }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ALL_PIDS)
+
+    /** Phase 2 — DTC-driven graph group suggestion. Only fires when the current
+     *  frame carries active DTCs, and suppresses boost-related suggestions if the
+     *  ECU does not advertise boost PIDs (non-turbo vehicle). */
     val suggestedGroup: StateFlow<PidGroup?> = combine(
         workflowManager.baselineScan,
         _liveFrame,
-    ) { baseline, frame ->
-        val dtcs = buildSet {
-            baseline?.let {
-                addAll(it.dtcStored)
-                addAll(it.dtcPending)
-                addAll(it.dtcPermanent)
-            }
-            frame?.dtcCodes?.let { addAll(it) }
-        }
-        DtcGroupSuggestions.suggest(dtcs)
+    ) { _, frame ->
+        val activeDtcs = frame?.dtcCodes.orEmpty()
+        if (activeDtcs.isEmpty()) return@combine null
+        val supported = obdService.vehicleInfo.value.supportedMode01Pids
+        val boostHexes = setOf(0x70, 0x72, 0x74, 0x77)
+        val hasBoostSupport = boostHexes.any { it in supported }
+        val suggested = DtcGroupSuggestions.suggest(activeDtcs)
+        if (suggested?.key == PidGroups.BOOST.key && !hasBoostSupport) null else suggested
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _activeAlerts = MutableStateFlow<List<DiagnosticAlert>>(emptyList())
@@ -285,6 +487,16 @@ class LiveDataViewModel @Inject constructor(
         }
     }
 
+    // ── Graph time range ─────────────────────────────────────────────────────
+
+    fun setGraphTimeRange(range: GraphTimeRange) {
+        _graphTimeRange.value = range
+        _chartFrames.value = filterFramesForDisplay(_frameHistory.value, range)
+        if (_isTimelineLive.value) {
+            _timelinePosition.value = (_chartFrames.value.size - 1).coerceAtLeast(0)
+        }
+    }
+
     // ── Recording & Freeze ───────────────────────────────────────────────────
 
     private val _isRecording = MutableStateFlow(false)
@@ -317,30 +529,74 @@ class LiveDataViewModel @Inject constructor(
 
     fun returnToLive() {
         _isTimelineLive.value = true
-        _timelinePosition.value = (_frameHistory.value.size - 1).coerceAtLeast(0)
+        _timelinePosition.value = (_chartFrames.value.size - 1).coerceAtLeast(0)
     }
 
     private var collectJob: Job? = null
     private var firstFrameTimeoutJob: Job? = null
     private val loggedAlertIds = mutableSetOf<String>()
+    @Volatile private var lastFrameWallClockMs = 0L
+    private var collectorGeneration = 0
 
     init {
         // Phase 5 — if the Leroy screen routed us here with a suggested graph group,
         // pre-select it so the chart opens on that bundle straight away.
         PendingGraphGroupBus.consume()?.let { selectPidsForGroup(it) }
+        // Ensure the poll service always has a non-empty PID set to prioritise.
+        // If no group was injected by the navigation bus, default to QUICK_TRIAGE.
+        if (_selectedPids.value.isEmpty()) {
+            Timber.tag("LiveDataVM").i("No pending graph group — defaulting to QUICK_TRIAGE")
+            selectPidsForGroup(PidGroups.QUICK_TRIAGE.key)
+        }
         if (obdService.state.value == ObdBluetoothService.BtState.Connected) {
             startCollecting()
+        }
+        viewModelScope.launch {
+            obdService.state.collect { state ->
+                if (state == ObdBluetoothService.BtState.Disconnected ||
+                    state == ObdBluetoothService.BtState.Error
+                ) {
+                    resetSessionHistory()
+                    _liveFrame.value = null
+                    _liveValues.value = latestPidValues(null)
+                    _pidStatusMap.value = pidStatusesForFrame(null, emptySet())
+                }
+            }
+        }
+        // Stale-stream watchdog — flags UI when connected but no frames arrive
+        viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                val lastMs = lastFrameWallClockMs
+                if (lastMs > 0L &&
+                    obdService.state.value == ObdBluetoothService.BtState.Connected &&
+                    !_isFrozen.value
+                ) {
+                    val elapsed = System.currentTimeMillis() - lastMs
+                    val wasStale = _liveStreamStale.value
+                    _liveStreamStale.value = elapsed > 2_000L
+                    if (!wasStale && _liveStreamStale.value) {
+                        Timber.tag("LiveDataStream").w(
+                            "Stream stale: no frame for ${elapsed}ms while Connected"
+                        )
+                    }
+                } else if (lastMs == 0L || obdService.state.value != ObdBluetoothService.BtState.Connected) {
+                    _liveStreamStale.value = false
+                }
+            }
         }
     }
 
     fun connect(deviceAddress: String) {
         Timber.tag("ObdBt").i("LiveData connect requested addr=${deviceAddress.takeLast(5)}")
+        resetSessionHistory()
         _liveFrame.value = null
         _liveValues.value = latestPidValues(null)
         _pidStatusMap.value = pidStatusesForFrame(null, obdService.vehicleInfo.value.supportedMode01Pids)
         _loadingTimedOut.value = false
         _supportedPidKeys.value = emptySet()
         loggedAlertIds.clear()
+        syncGraphPidSelection()
         viewModelScope.launch { obdService.connect(deviceAddress) }
         startCollecting()
     }
@@ -349,6 +605,13 @@ class LiveDataViewModel @Inject constructor(
         Timber.tag("ObdBt").i("LiveData disconnect requested")
         cancelFirstFrameTimeout()
         collectJob?.cancel()
+        resetSessionHistory()
+        _liveFrame.value = null
+        _liveValues.value = latestPidValues(null)
+        _pidStatusMap.value = pidStatusesForFrame(null, emptySet())
+        _supportedPidKeys.value = emptySet()
+        _activeAlerts.value = emptyList()
+        loggedAlertIds.clear()
         viewModelScope.launch { obdService.disconnect() }
     }
 
@@ -372,12 +635,14 @@ class LiveDataViewModel @Inject constructor(
      */
     fun connectUsb(device: UsbDevice) {
         Timber.tag("UsbObd").i("connectUsb requested — ${device.productName ?: device.deviceName}")
+        resetSessionHistory()
         _liveFrame.value = null
         _liveValues.value = latestPidValues(null)
         _pidStatusMap.value = pidStatusesForFrame(null, obdService.vehicleInfo.value.supportedMode01Pids)
         _loadingTimedOut.value = false
         _supportedPidKeys.value = emptySet()
         loggedAlertIds.clear()
+        syncGraphPidSelection()
         viewModelScope.launch { obdService.connectUsb(device) }
         startCollecting()
     }
@@ -405,6 +670,18 @@ class LiveDataViewModel @Inject constructor(
 
     fun clearPidSelection() {
         _selectedPids.value = emptySet()
+        syncGraphPidSelection()
+    }
+
+    fun selectAllInCategory(category: PidCategory) {
+        val keys = ALL_PIDS.filter { it.category == category }.map { it.key }.toSet()
+        _selectedPids.value = _selectedPids.value + keys
+        syncGraphPidSelection()
+    }
+
+    fun clearCategorySelection(category: PidCategory) {
+        val keys = ALL_PIDS.filter { it.category == category }.map { it.key }.toSet()
+        _selectedPids.value = _selectedPids.value - keys
         syncGraphPidSelection()
     }
 
@@ -436,7 +713,7 @@ class LiveDataViewModel @Inject constructor(
             _frozenHistory.value = emptyList()
         } else {
             _frozenFrame.value = _liveFrame.value
-            _frozenHistory.value = _frameHistory.value.toList()
+            _frozenHistory.value = _chartFrames.value.toList()
             _isFrozen.value = true
         }
     }
@@ -446,6 +723,23 @@ class LiveDataViewModel @Inject constructor(
     private fun cancelFirstFrameTimeout() {
         firstFrameTimeoutJob?.cancel()
         firstFrameTimeoutJob = null
+    }
+
+    private fun resetSessionHistory() {
+        val wasNonEmpty = _frameHistory.value.isNotEmpty()
+        _frameHistory.value = emptyList()
+        _chartFrames.value = emptyList()
+        _pidAudit.value = emptyMap()
+        _timelinePosition.value = 0
+        _isTimelineLive.value = true
+        _isFrozen.value = false
+        _frozenFrame.value = null
+        _frozenHistory.value = emptyList()
+        _liveStreamStale.value = false
+        lastFrameWallClockMs = 0L
+        if (wasNonEmpty) {
+            Timber.tag("LiveDataStream").w("Session buffer cleared (resetSessionHistory)")
+        }
     }
 
     private fun scheduleFirstFrameTimeout() {
@@ -462,17 +756,53 @@ class LiveDataViewModel @Inject constructor(
     }
 
     private fun startCollecting() {
+        val prevJob = collectJob
         collectJob?.cancel()
+        val gen = ++collectorGeneration
+        if (prevJob != null) {
+            Timber.tag("LiveDataStream").i("Collector restarted — generation=$gen")
+        }
         _loadingTimedOut.value = false
+        _liveStreamStale.value = false
         scheduleFirstFrameTimeout()
         collectJob = viewModelScope.launch {
             var firstFrame = true
+            var lastTimestamp = 0L
+            var frameCount = 0
+            val nullSelectedPids = mutableSetOf<String>()   // selected PIDs currently returning null
             obdService.frameFlow.collect { frame ->
                 cancelFirstFrameTimeout()
+                val wallNow = System.currentTimeMillis()
+                frameCount++
+
                 if (firstFrame) {
                     firstFrame = false
                     Timber.tag("ObdBt").i("LiveData first frame — rpm=${frame.rpm} speed=${frame.speed}")
                 }
+
+                // Timestamp regression check
+                if (lastTimestamp > 0L && frame.timestamp < lastTimestamp) {
+                    Timber.tag("LiveDataStream").w(
+                        "Timestamp regression: frame=${frame.timestamp} prev=$lastTimestamp " +
+                                "delta=${frame.timestamp - lastTimestamp}ms"
+                    )
+                }
+
+                // Inter-frame gap warning
+                val prevWall = lastFrameWallClockMs
+                if (prevWall > 0L) {
+                    val dtMs = wallNow - prevWall
+                    if (dtMs > 2_000L && obdService.state.value == ObdBluetoothService.BtState.Connected) {
+                        Timber.tag("LiveDataStream").w(
+                            "Frame gap: dtMs=$dtMs gen=$gen bufferSize=${_frameHistory.value.size} " +
+                                    "btState=${obdService.state.value}"
+                        )
+                    }
+                }
+
+                lastTimestamp = frame.timestamp
+                lastFrameWallClockMs = wallNow
+                _liveStreamStale.value = false
 
                 if (!_isFrozen.value) {
                     _liveFrame.value = frame
@@ -480,8 +810,98 @@ class LiveDataViewModel @Inject constructor(
                 _liveValues.value = latestPidValues(frame)
                 _pidStatusMap.value = pidStatusesForFrame(frame, obdService.vehicleInfo.value.supportedMode01Pids)
 
-                val history = trimFramesToWindow(_frameHistory.value + frame)
-                _frameHistory.value = history
+                // Selected-PID reconciliation — log when expected PIDs are missing
+                val selectedKeys = _selectedPids.value
+                if (selectedKeys.isNotEmpty()) {
+                    val pidDescMap = ALL_PIDS.associateBy { it.key }
+                    val nowNull = selectedKeys.filter { key ->
+                        val desc = pidDescMap[key]
+                        desc != null && desc.extract(frame) == null
+                    }.toSet()
+                    val newlyMissing = nowNull - nullSelectedPids
+                    val nowRecovered = nullSelectedPids - nowNull
+                    if (newlyMissing.isNotEmpty()) {
+                        Timber.tag("PidData").w(
+                            "Selected PIDs now missing — expected data but got null: " +
+                            newlyMissing.joinToString(", ")
+                        )
+                    }
+                    if (nowRecovered.isNotEmpty()) {
+                        Timber.tag("PidData").i(
+                            "Selected PIDs recovered — data returned: " +
+                            nowRecovered.joinToString(", ")
+                        )
+                    }
+                    nullSelectedPids.clear()
+                    nullSelectedPids.addAll(nowNull)
+                    if (frameCount % 20 == 0 && nullSelectedPids.isNotEmpty()) {
+                        Timber.tag("PidData").w(
+                            "PID gap summary (frame $frameCount) — " +
+                            "${nullSelectedPids.size}/${selectedKeys.size} selected PIDs still null: " +
+                            nullSelectedPids.joinToString(", ")
+                        )
+                    }
+                }
+
+                // Update per-PID audit entries
+                val supported01 = obdService.vehicleInfo.value.supportedMode01Pids
+                val auditSnapshot = _pidAudit.value.toMutableMap()
+                for (pid in ALL_PIDS) {
+                    val hex = MODE_01_PID_BY_KEY[pid.key]
+                    val prev = auditSnapshot[pid.key] ?: PidAuditEntry(pidKey = pid.key, pidHex = hex, category = pid.category)
+                    val value = pid.extract(frame)
+                    val pidInt = hex?.toIntOrNull(16)
+                    val isUnsupported = pidInt != null && supported01.isNotEmpty() && pidInt !in supported01
+
+                    val expectedSt = when {
+                        supported01.isEmpty() -> PidExpectedStatus.Unknown
+                        pidInt != null && pidInt in supported01 -> PidExpectedStatus.Expected
+                        pidInt != null -> PidExpectedStatus.NotEquipped
+                        else -> PidExpectedStatus.OemOnly
+                    }
+                    val newReq = prev.requestCount + 1
+                    val newSuccess = if (value != null) prev.successCount + 1 else prev.successCount
+                    val newFail = if (value == null && !isUnsupported) prev.failCount + 1 else prev.failCount
+                    val newStatus = when {
+                        isUnsupported -> PidAuditStatus.Unsupported
+                        value != null -> PidAuditStatus.Responding
+                        prev.successCount > 0 -> PidAuditStatus.NoData
+                        else -> PidAuditStatus.Waiting
+                    }
+                    val notShown = when {
+                        isUnsupported -> PidNotDisplayedReason.Unsupported
+                        pid.key !in selectedKeys -> PidNotDisplayedReason.NotSelected
+                        expectedSt == PidExpectedStatus.OemOnly && value == null -> PidNotDisplayedReason.OemOnly
+                        value == null && prev.successCount > 0 -> PidNotDisplayedReason.Regressed
+                        value == null && prev.successCount == 0 -> PidNotDisplayedReason.NoResponse
+                        else -> PidNotDisplayedReason.None
+                    }
+                    auditSnapshot[pid.key] = prev.copy(
+                        pidHex = hex,
+                        category = pid.category,
+                        requestCount = newReq,
+                        successCount = newSuccess,
+                        failCount = newFail,
+                        lastValue = value ?: prev.lastValue,
+                        lastSuccessTimestamp = if (value != null) frame.timestamp else prev.lastSuccessTimestamp,
+                        status = newStatus,
+                        notDisplayedReason = notShown,
+                        expectedStatus = expectedSt,
+                    )
+                }
+                _pidAudit.value = auditSnapshot
+
+                // Append to full session buffer (never trim on store)
+                val newBuffer = _frameHistory.value + frame
+                _frameHistory.value = if (newBuffer.size > MAX_SESSION_FRAMES) {
+                    newBuffer.takeLast(MAX_SESSION_FRAMES)
+                } else {
+                    newBuffer
+                }
+
+                // Derive display-filtered chart frames
+                val displayFrames = filterFramesForDisplay(_frameHistory.value, _graphTimeRange.value)
+                _chartFrames.value = displayFrames
 
                 // Track which PIDs the ECU answers in this session. Once a PID
                 // has reported at least one real value we keep its tile visible
@@ -494,14 +914,16 @@ class LiveDataViewModel @Inject constructor(
                 }
 
                 if (_isTimelineLive.value) {
-                    _timelinePosition.value = (history.size - 1).coerceAtLeast(0)
+                    _timelinePosition.value = (displayFrames.size - 1).coerceAtLeast(0)
                 }
 
                 if (_isRecording.value) {
                     _recordedFrames.value = (_recordedFrames.value + frame).takeLast(MAX_RECORDED_FRAMES)
                 }
 
-                val (alerts, _) = DiagnosticRuleEngine.evaluate(frame, history)
+                // Use a fixed recent window for rule evaluation (independent of display range)
+                val recentForRules = trimFramesToWindow(_frameHistory.value)
+                val (alerts, _) = DiagnosticRuleEngine.evaluate(frame, recentForRules)
                 val dismissed = _dismissedAlertIds.value
                 _activeAlerts.value = alerts.filter { it.id !in dismissed }
 
@@ -515,6 +937,16 @@ class LiveDataViewModel @Inject constructor(
                             attributes = mapOf("alert_id" to alert.id, "severity" to alert.severity.name),
                         )
                     }
+                }
+
+                // Periodic diagnostic summary
+                if (frameCount % 20 == 0) {
+                    val sid = workflowManager.state.value.sessionId
+                    Timber.tag("LiveDataStream").i(
+                        "stream gen=$gen sessionId=$sid bufferSize=${_frameHistory.value.size} " +
+                                "displaySize=${displayFrames.size} range=${_graphTimeRange.value.label} " +
+                                "btState=${obdService.state.value} frameTs=${frame.timestamp}"
+                    )
                 }
             }
         }

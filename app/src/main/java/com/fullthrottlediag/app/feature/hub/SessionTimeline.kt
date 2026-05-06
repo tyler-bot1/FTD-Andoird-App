@@ -19,6 +19,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -52,9 +53,11 @@ fun SessionTimeline(
     if (frameCount < 2) return
 
     val maxIdx = (frameCount - 1).toFloat()
-    var sliderValue by remember(currentPosition, isLive) {
-        mutableFloatStateOf(if (isLive) maxIdx else currentPosition.toFloat().coerceIn(0f, maxIdx))
+    var sliderValue by remember { mutableFloatStateOf(maxIdx) }
+    LaunchedEffect(isLive) {
+        sliderValue = if (isLive) maxIdx else currentPosition.toFloat().coerceIn(0f, maxIdx)
     }
+    if (isLive) sliderValue = maxIdx
 
     Card(
         modifier = modifier.fillMaxWidth(),

@@ -15,6 +15,39 @@ data class DtcReadResult(
 }
 
 /**
+ * Outcome of a Mode 04 ("clear DTCs") request. Surfaces a human-readable
+ * reason on failure so the UI can explain *why* the ECU refused (negative
+ * response, NO DATA, key state, etc.) rather than silently failing.
+ */
+sealed class ClearDtcResult {
+    data object Success : ClearDtcResult()
+    data class Failure(val message: String) : ClearDtcResult()
+}
+
+/**
+ * Discovered ECU on the vehicle's CAN bus.
+ *
+ * Populated by [com.fullthrottlediag.app.core.bt.ObdBluetoothService.scanNetworkModules],
+ * which sweeps the 11-bit CAN address range (0x700–0x7FF) and records every
+ * address that responds to a UDS `3E 00` (TesterPresent) or to OBD-II Mode 03.
+ *
+ * `address` is the request CAN ID we sent to (e.g. `0x7E0` for the engine ECU).
+ * `displayName` is a friendly label inferred from the address (e.g. "Engine
+ * ECU", "Transmission", "Body Control") when it falls inside a known range.
+ * `dtcCodes` are the Mode 03 stored codes that came back from this module —
+ * empty when none were reported or the module didn't answer Mode 03.
+ */
+data class EcuModule(
+    val address: Int,
+    val displayName: String,
+    val responded: Boolean,
+    val dtcCodes: List<String> = emptyList(),
+) {
+    /** "0x7E0" formatted address for UI / logs. */
+    val addressHex: String get() = "0x%03X".format(address)
+}
+
+/**
  * One-time vehicle info read at session start — Mode 09 (VIN, CalID, CVN, ECU Name)
  * plus Mode 01 PIDs that are effectively static (OBD standard, fuel type, max values).
  * Null values mean "not supported by this vehicle" or "not yet read".
@@ -35,6 +68,12 @@ data class VehicleInfo(
     val maxMafRate: Double? = null,                   // PID 50
     val engineReferenceTorque: Double? = null,        // PID 63 (N·m) — static per engine
     val emissionRequirements: String? = null,         // PID 5F
+    /**
+     * ECUs discovered by [com.fullthrottlediag.app.core.bt.ObdBluetoothService.scanNetworkModules].
+     * Empty until a network scan is performed (lazy — not run on every connect
+     * because the sweep takes 5–10 seconds).
+     */
+    val discoveredModules: List<EcuModule> = emptyList(),
 )
 
 /**
@@ -171,6 +210,9 @@ data class ObdFrame(
     val transmissionGear: Double? = null,       // PID A4 — gear ratio / index
     val odometer: Double? = null,               // PID A6 — km
     val throttlePosG: Double? = null,           // PID 8D — %
+
+    // ── Adapter hardware voltage (ATRV) ─────────────────────────────
+    val adapterBatteryVoltage: Double? = null, // Direct ADC on OBD pin 16
 
     /**
      * Phase 4 — OEM-enhanced PID values (mode 22 / UDS, manufacturer-specific). Keyed

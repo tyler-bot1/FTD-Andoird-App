@@ -10,12 +10,17 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+/** Same instant used for [com.fullthrottlediag.app.BuildConfig.BUILD_NUMBER] this Gradle invocation. */
+val ftdBuildNumber: String = SimpleDateFormat("yy.MM.dd.HHmm").format(Date())
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 android {
     namespace = "com.fullthrottlediag.app"
     compileSdk = 36
 
-    // Auto-generated build number: timestamp-based, unique per build
-    val buildNumber: String = SimpleDateFormat("yy.MM.dd.HHmm").format(Date())
     val buildVersionCode: Int = ((System.currentTimeMillis() / 1000L - 1735689600L) / 60L).toInt()
 
     defaultConfig {
@@ -24,7 +29,7 @@ android {
         targetSdk = 35
         versionCode = buildVersionCode
         versionName = "1.0.0-native"
-        buildConfigField("String", "BUILD_NUMBER", "\"$buildNumber\"")
+        buildConfigField("String", "BUILD_NUMBER", "\"$ftdBuildNumber\"")
 
         // Inject build-time API base URL — override in gradle.properties for prod
         buildConfigField("String", "API_BASE_URL",
@@ -58,6 +63,11 @@ android {
             // hardware validation per make is required before flipping prod ON.
             buildConfigField("boolean", "OEM_ENHANCED_PIDS",
                 "${project.findProperty("OEM_ENHANCED_PIDS") ?: "true"}")
+            // Generic Mode 08 bi-directional output controls (EVAP purge, cooling
+            // fan, A/C clutch). Default ON in debug so internal QA can exercise
+            // the paths; release defaults OFF until per-vehicle safety review.
+            buildConfigField("boolean", "BIDIR_CONTROLS_ENABLED",
+                "${project.findProperty("BIDIR_CONTROLS_ENABLED") ?: "true"}")
         }
         release {
             isMinifyEnabled = true
@@ -66,8 +76,18 @@ android {
             buildConfigField("boolean", "MOCK_OBD", "false")
             buildConfigField("boolean", "PROCEDURES_REAL_EXECUTION",
                 "${project.findProperty("PROCEDURES_REAL_EXECUTION") ?: "false"}")
+            // OEM-enhanced PIDs default ON in release: every connected vehicle
+            // gets manufacturer-specific Mode 22 polls (misfire counters, cam
+            // phaser actual/desired, knock retard, wheel speeds…) when its WMI
+            // matches a registered OemPidProvider. Override by setting
+            // OEM_ENHANCED_PIDS=false in gradle.properties for a known-bad fleet.
             buildConfigField("boolean", "OEM_ENHANCED_PIDS",
-                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "false"}")
+                "${project.findProperty("OEM_ENHANCED_PIDS") ?: "true"}")
+            // Generic Mode 08 bi-directional output controls (EVAP purge, cooling
+            // fan, A/C clutch, etc.) — default OFF in release until per-vehicle
+            // safety validation; same cautious pattern as PROCEDURES_REAL_EXECUTION.
+            buildConfigField("boolean", "BIDIR_CONTROLS_ENABLED",
+                "${project.findProperty("BIDIR_CONTROLS_ENABLED") ?: "false"}")
         }
     }
 
@@ -153,5 +173,17 @@ dependencies {
     // ElevenLabs Conversational AI — voice agent (WebRTC-based, handles STT + TTS)
     implementation("io.elevenlabs:elevenlabs-android:0.7.2")
 
+    // USB OTG serial — CH340, CP210x, FTDI, PL2303, CDC ACM support for USB OBD adapters
+    implementation(libs.usb.serial.android)
+
     testImplementation(libs.junit)
+}
+
+tasks.register("printFtdBuildNumber") {
+    group = "verification"
+    description =
+        "Prints BUILD_NUMBER for this Gradle configure (matches app footer after assemble/install)."
+    doLast {
+        println(ftdBuildNumber)
+    }
 }

@@ -64,15 +64,32 @@ fun LiveDiagnosticGrid(
     modifier: Modifier = Modifier,
     priorityHints: List<String> = emptyList(),
 ) {
-    val tiles = remember(frame, priorityHints) {
+    val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
+    val tiles = remember(frame, priorityHints, unitSystem) {
         val baseTiles = ALL_PIDS.mapNotNull { pid ->
-            val value = frame?.let { pid.extract(it) } ?: return@mapNotNull null
+            val raw = frame?.let { pid.extract(it) } ?: return@mapNotNull null
+            val display = com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+                value = raw,
+                sourceUnit = pid.unit,
+                system = unitSystem,
+                pressureKind = pid.pressureKind,
+            )
             PidTileData(
                 key = pid.key,
                 label = pid.label,
-                unit = pid.unit,
-                value = formatPidValue(value, pid.key),
-                extractor = pid.extractor,
+                unit = display.unit,
+                value = formatPidValue(display.value ?: raw, pid.key),
+                yHint = pid.yHint,
+                extractor = { historicalFrame ->
+                    pid.extract(historicalFrame)?.let { v ->
+                        com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+                            value = v,
+                            sourceUnit = pid.unit,
+                            system = unitSystem,
+                            pressureKind = pid.pressureKind,
+                        ).value
+                    }
+                },
             )
         }
 
@@ -147,7 +164,13 @@ private fun CompactPidCard(
                 Spacer(Modifier.height(2.dp))
                 FtdLineChart(
                     series = listOf(
-                        ChartSeries(label = tile.label, unit = tile.unit, color = FtdSparkline, values = sparkValues),
+                        ChartSeries(
+                            label = tile.label,
+                            unit = tile.unit,
+                            color = FtdSparkline,
+                            values = sparkValues,
+                            yHint = tile.yHint,
+                        ),
                     ),
                     modifier = Modifier.fillMaxWidth(),
                     chartHeight = 28.dp,
@@ -164,6 +187,7 @@ private data class PidTileData(
     val label: String,
     val unit: String,
     val value: String,
+    val yHint: ClosedFloatingPointRange<Double>?,
     val extractor: (ObdFrame) -> Double?,
 )
 

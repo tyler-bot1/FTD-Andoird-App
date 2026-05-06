@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.fullthrottlediag.app.core.db.FtdDatabase
 import com.fullthrottlediag.app.core.db.dao.CrashReportDao
+import com.fullthrottlediag.app.core.db.dao.OemPidSupportDao
 import com.fullthrottlediag.app.core.db.dao.ReadingDao
 import com.fullthrottlediag.app.core.db.dao.SessionDao
 import dagger.Module
@@ -21,10 +22,11 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): FtdDatabase =
         Room.databaseBuilder(context, FtdDatabase::class.java, "ftd_database")
-            .fallbackToDestructiveMigration()
+            .addMigrations(*FtdDatabase.ALL_MIGRATIONS)
             .build()
 
     @Provides fun provideSessionDao(db: FtdDatabase): SessionDao   = db.sessionDao()
     @Provides fun provideReadingDao(db: FtdDatabase): ReadingDao   = db.readingDao()
     @Provides fun provideCrashReportDao(db: FtdDatabase): CrashReportDao = db.crashReportDao()
+    @Provides fun provideOemPidSupportDao(db: FtdDatabase): OemPidSupportDao = db.oemPidSupportDao()
 }

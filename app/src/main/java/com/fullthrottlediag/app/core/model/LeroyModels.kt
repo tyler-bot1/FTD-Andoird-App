@@ -263,6 +263,165 @@ data class LeroyDtcItem(
     @SerialName("occurrence_count") val occurrenceCount: Int? = null,
 )
 
+// ── Mode 06 on-board monitor test result ────────────────────────────────
+//
+// One row per (MID, TID) the ECU reported. `pass` is the ECU's own
+// pass/fail verdict relative to its `minLimit`/`maxLimit`. Mirrors
+// `Mode06Result` in diagnostic-agent-service/app/models/vehicle.py and
+// `ObdProtocol.Mode06TestResult` in the Android service layer.
+
+@Serializable
+data class LeroyMode06Result(
+    val mid: Int,
+    val tid: Int,
+    val value: Double,
+    @SerialName("min_limit") val minLimit: Double? = null,
+    @SerialName("max_limit") val maxLimit: Double? = null,
+    @SerialName("unit_label") val unitLabel: String? = null,
+    @SerialName("mid_label") val midLabel: String? = null,
+    @SerialName("tid_label") val tidLabel: String? = null,
+    val pass: Boolean = true,
+)
+
+// ── Live OBD-II snapshot ────────────────────────────────────────────────
+//
+// Mirrors `LiveSnapshot` in diagnostic-agent-service/app/models/vehicle.py.
+// All fields are nullable — a parser miss or unsupported PID leaves the
+// field null. snake_case `@SerialName` keys match the Python model exactly
+// so the Node.js backend can pass `liveSnapshot` straight through.
+
+@Serializable
+data class LiveSnapshotPayload(
+    // Engine core
+    val rpm: Double? = null,
+    val speed: Double? = null,
+    @SerialName("engine_load") val engineLoad: Double? = null,
+    @SerialName("absolute_load") val absoluteLoad: Double? = null,
+    val throttle: Double? = null,
+    @SerialName("relative_throttle") val relativeThrottle: Double? = null,
+    @SerialName("accel_pedal") val accelPedal: Double? = null,
+    @SerialName("commanded_throttle_actuator") val commandedThrottleActuator: Double? = null,
+    @SerialName("timing_advance") val timingAdvance: Double? = null,
+
+    // Fuel / Air
+    @SerialName("stft_bank1") val stftBank1: Double? = null,
+    @SerialName("ltft_bank1") val ltftBank1: Double? = null,
+    @SerialName("stft_bank2") val stftBank2: Double? = null,
+    @SerialName("ltft_bank2") val ltftBank2: Double? = null,
+    val maf: Double? = null,
+    @SerialName("map_kpa") val mapKpa: Double? = null,
+    val barometric: Double? = null,
+    @SerialName("commanded_afr") val commandedAfr: Double? = null,
+    @SerialName("fuel_pressure") val fuelPressure: Double? = null,
+    @SerialName("fuel_rail_abs_pressure") val fuelRailAbsPressure: Double? = null,
+    @SerialName("fuel_rail_gauge_pressure") val fuelRailGaugePressure: Double? = null,
+    @SerialName("fuel_rate") val fuelRate: Double? = null,
+    @SerialName("fuel_level") val fuelLevel: Double? = null,
+    @SerialName("ethanol_pct") val ethanolPct: Double? = null,
+
+    // Temperature
+    @SerialName("coolant_temp") val coolantTemp: Double? = null,
+    @SerialName("intake_temp") val intakeTemp: Double? = null,
+    @SerialName("ambient_temp") val ambientTemp: Double? = null,
+    @SerialName("oil_temp") val oilTemp: Double? = null,
+    @SerialName("cat_temp_b1s1") val catTempB1S1: Double? = null,
+    @SerialName("cat_temp_b2s1") val catTempB2S1: Double? = null,
+    @SerialName("charge_air_cooler_temp") val chargeAirCoolerTemp: Double? = null,
+    @SerialName("exhaust_gas_temp_b1") val exhaustGasTempB1: Double? = null,
+    @SerialName("exhaust_gas_temp_b2") val exhaustGasTempB2: Double? = null,
+
+    // O2 sensors
+    @SerialName("o2_voltage") val o2Voltage: Double? = null,
+    @SerialName("o2_b1s2") val o2B1S2: Double? = null,
+    @SerialName("o2_b2s1") val o2B2S1: Double? = null,
+    @SerialName("o2_b2s2") val o2B2S2: Double? = null,
+    @SerialName("wideband_lambda_b1s1") val widebandLambdaB1S1: Double? = null,
+    @SerialName("wideband_lambda_b2s1") val widebandLambdaB2S1: Double? = null,
+    @SerialName("wideband_current_b1s1") val widebandCurrentB1S1: Double? = null,
+    @SerialName("wideband_current_b2s1") val widebandCurrentB2S1: Double? = null,
+
+    // Fuel system status + secondary air
+    @SerialName("fuel_system_status1") val fuelSystemStatus1: Int? = null,
+    @SerialName("fuel_system_status2") val fuelSystemStatus2: Int? = null,
+    @SerialName("secondary_air_status") val secondaryAirStatus: Int? = null,
+
+    // Fuel rail + injection timing
+    @SerialName("fuel_rail_pressure_vacuum") val fuelRailPressureVacuum: Double? = null,
+    @SerialName("fuel_injection_timing") val fuelInjectionTiming: Double? = null,
+
+    // Secondary fuel trims
+    @SerialName("stft_secondary_b1b3") val stftSecondaryB1B3: Double? = null,
+    @SerialName("ltft_secondary_b1b3") val ltftSecondaryB1B3: Double? = null,
+    @SerialName("stft_secondary_b2b4") val stftSecondaryB2B4: Double? = null,
+    @SerialName("ltft_secondary_b2b4") val ltftSecondaryB2B4: Double? = null,
+
+    // Additional throttle / pedal channels
+    @SerialName("absolute_throttle_b") val absoluteThrottleB: Double? = null,
+    @SerialName("absolute_throttle_c") val absoluteThrottleC: Double? = null,
+    @SerialName("accel_pedal_d") val accelPedalD: Double? = null,
+    @SerialName("accel_pedal_f") val accelPedalF: Double? = null,
+    @SerialName("relative_accel_pedal") val relativeAccelPedal: Double? = null,
+
+    // Downstream catalyst temps
+    @SerialName("cat_temp_b1s2") val catTempB1S2: Double? = null,
+    @SerialName("cat_temp_b2s2") val catTempB2S2: Double? = null,
+
+    // Wideband O2 voltages
+    @SerialName("wideband_voltage_b1s1") val widebandVoltageB1S1: Double? = null,
+    @SerialName("wideband_voltage_b2s1") val widebandVoltageB2S1: Double? = null,
+
+    // Wide-range EVAP + absolute EVAP
+    @SerialName("evap_vapor_pressure_wide") val evapVaporPressureWide: Double? = null,
+    @SerialName("absolute_evap_vapor_pressure") val absoluteEvapVaporPressure: Double? = null,
+
+    // Newly-polled PIDs
+    @SerialName("transmission_gear") val transmissionGear: Double? = null,
+    @SerialName("cylinder_fuel_rate") val cylinderFuelRate: Double? = null,
+    @SerialName("throttle_pos_g") val throttlePosG: Double? = null,
+
+    // Adapter hardware voltage (ATRV)
+    @SerialName("adapter_battery_voltage") val adapterBatteryVoltage: Double? = null,
+
+    // Emissions
+    @SerialName("commanded_egr") val commandedEgr: Double? = null,
+    @SerialName("egr_error") val egrError: Double? = null,
+    @SerialName("commanded_purge") val commandedPurge: Double? = null,
+    @SerialName("evap_vapor_pressure") val evapVaporPressure: Double? = null,
+
+    // Turbo / Boost
+    @SerialName("boost_actual") val boostActual: Double? = null,
+    @SerialName("boost_commanded") val boostCommanded: Double? = null,
+    @SerialName("wastegate_control") val wastegateControl: Double? = null,
+    @SerialName("exhaust_pressure") val exhaustPressure: Double? = null,
+    @SerialName("turbo_rpm") val turboRpm: Double? = null,
+    @SerialName("dpf_temp") val dpfTemp: Double? = null,
+
+    // Torque
+    @SerialName("driver_demand_torque") val driverDemandTorque: Double? = null,
+    @SerialName("actual_engine_torque") val actualEngineTorque: Double? = null,
+
+    // Electrical / counters
+    @SerialName("battery_voltage") val batteryVoltage: Double? = null,
+    @SerialName("distance_with_mil") val distanceWithMil: Double? = null,
+    @SerialName("distance_since_cleared") val distanceSinceCleared: Double? = null,
+    @SerialName("time_run_with_mil") val timeRunWithMil: Double? = null,
+    @SerialName("time_since_codes_cleared") val timeSinceCodesCleared: Double? = null,
+    @SerialName("warmups_since_cleared") val warmupsSinceCleared: Int? = null,
+    @SerialName("run_time") val runTime: Double? = null,
+    val odometer: Double? = null,
+
+    // Hybrid / Diesel
+    @SerialName("hybrid_battery_voltage") val hybridBatteryVoltage: Double? = null,
+    @SerialName("hybrid_battery_life") val hybridBatteryLife: Double? = null,
+    @SerialName("diesel_exhaust_fluid") val dieselExhaustFluid: Double? = null,
+
+    // Mode 06 on-board monitor results
+    @SerialName("mode06_results") val mode06Results: List<LeroyMode06Result>? = null,
+
+    // OEM enhanced (mode 22 / UDS) values
+    @SerialName("oem_values") val oemValues: Map<String, Double>? = null,
+)
+
 // ── Request bodies ──────────────────────────────────────────────────────
 
 @Serializable
@@ -299,6 +458,12 @@ data class LeroyStartRequest(
     // fetchLeroyConclusion(). Defaulting to true so every analysis is ready
     // to prefill downstream shop docs without extra UI wiring.
     @SerialName("generate_quote") val generateQuote: Boolean = true,
+    // Full live OBD-II snapshot — the rich payload Leroy actually wants to
+    // see (Mode 01 PIDs + Mode 06 on-board monitor results + OEM enhanced
+    // values). Node.js merges this on top of the legacy currentRpm /
+    // currentVoltage / ltftBank1 / stftBank2 / ltftBank2 fields below before
+    // forwarding to the Python `LeroyRequest.snapshot`.
+    @SerialName("live_snapshot") val liveSnapshot: LiveSnapshotPayload? = null,
 )
 
 @Serializable

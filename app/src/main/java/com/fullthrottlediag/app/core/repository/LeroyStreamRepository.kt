@@ -50,12 +50,24 @@ class LeroyStreamRepository @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /**
+     * Leroy request payloads omit null fields to keep context lean. The global
+     * kotlinx.serialization default is `encodeDefaults = true`, which would
+     * send `"field": null` for every unused PID in `LiveSnapshotPayload` (~55
+     * fields). That adds ~600 tokens of noise per request without giving the
+     * model any information it can act on.
+     */
+    private val leanJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
     fun startLeroyChat(request: LeroyStartRequest): Flow<String> = channelFlow {
         val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
         val startUrl = "$baseUrl/diagnostics/leroy/chat"
 
         Timber.tag("API").d("POST /leroy/chat (no session)")
-        val bodyJson = json.encodeToString(LeroyStartRequest.serializer(), request)
+        val bodyJson = leanJson.encodeToString(LeroyStartRequest.serializer(), request)
         val startReq = Request.Builder()
             .url(startUrl)
             .post(bodyJson.toRequestBody("application/json".toMediaType()))
@@ -103,7 +115,7 @@ class LeroyStreamRepository @Inject constructor(
         val startUrl = "$baseUrl/diagnostics/sessions/$sessionId/leroy"
 
         Timber.tag("API").d("POST /leroy sessionId=$sessionId")
-        val bodyJson = json.encodeToString(LeroyStartRequest.serializer(), request)
+        val bodyJson = leanJson.encodeToString(LeroyStartRequest.serializer(), request)
         val startReq = Request.Builder()
             .url(startUrl)
             .post(bodyJson.toRequestBody("application/json".toMediaType()))

@@ -294,4 +294,40 @@ object FtdTelemetry {
         SEVERITY_FATAL -> "FATAL"
         else           -> "INFO"
     }
+
+    /**
+     * Emit a per-DID poll outcome for OEM enhanced PIDs. Structured attributes
+     * let the Grafana dashboard slice by make, model, DID, and result class.
+     *
+     * No raw bytes are included — only the result classification — to stay
+     * PII-clean (VIN is truncated to the first 3 chars / WMI).
+     */
+    fun logOemPollOutcome(
+        vinWmi: String,
+        make: String,
+        model: String,
+        year: Int,
+        did: String,
+        header: String,
+        resultClass: String,
+        responseMs: Long = -1,
+        value: Double? = null,
+    ) {
+        log(
+            severity = SEVERITY_DEBUG,
+            tag = "OemPoll",
+            message = "DID=$did hdr=$header -> $resultClass ${responseMs}ms",
+            attributes = buildMap {
+                put("oem.vin_wmi", vinWmi)
+                put("oem.make", make)
+                put("oem.model", model)
+                put("oem.year", year.toString())
+                put("oem.did", did)
+                put("oem.header", header)
+                put("oem.result_class", resultClass)
+                if (responseMs >= 0) put("oem.response_ms", responseMs.toString())
+                if (value != null) put("oem.value", "%.4f".format(value))
+            },
+        )
+    }
 }

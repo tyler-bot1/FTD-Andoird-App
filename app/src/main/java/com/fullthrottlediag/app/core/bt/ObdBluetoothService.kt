@@ -13,8 +13,12 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.fullthrottlediag.app.BuildConfig
+import com.fullthrottlediag.app.core.bt.oem.DynamicOemPidProvider
+import com.fullthrottlediag.app.core.bt.oem.OemPid
 import com.fullthrottlediag.app.core.bt.oem.OemPidProvider
+import com.fullthrottlediag.app.core.bt.oem.OemPollLogger
 import com.fullthrottlediag.app.core.bt.oem.OemProviderRegistry
+import com.fullthrottlediag.app.core.bt.oem.udsFailureReason
 import com.fullthrottlediag.app.core.usb.UsbSerialInputStream
 import com.fullthrottlediag.app.core.usb.UsbSerialOutputStream
 import com.hoho.android.usbserial.driver.UsbSerialPort
@@ -39,6 +43,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Inject
@@ -51,6 +56,7 @@ import javax.inject.Singleton
 @Singleton
 class ObdBluetoothService @Inject constructor(
     @ApplicationContext private val appContext: Context,
+    private val oemPidSupportDao: com.fullthrottlediag.app.core.db.dao.OemPidSupportDao,
 ) {
 
     companion object {
@@ -69,8 +75,17 @@ class ObdBluetoothService @Inject constructor(
         private const val CMD_TIMEOUT_ATZ  = 6000L // ATZ resets chip; first bytes can be slow
         private const val CONNECT_TIMEOUT_MS  = 6_000L
         private const val OPEN_SOCKET_TIMEOUT_MS = 25_000L
-        private const val NO_DATA_SKIP_THRESHOLD = 2   // consecutive "NO DATA" before auto-skip
-        private const val RECHECK_INTERVAL       = 30  // re-probe skipped PIDs every N sweeps
+        private const val NO_DATA_SKIP_THRESHOLD = 5   // consecutive "NO DATA" before auto-skip
+        private const val OEM_NO_DATA_SKIP_THRESHOLD = 10 // OEM Mode 22 PIDs need more attempts
+        // Was 3 — that landed the first OEM read on sweep 4, which is always a FULL
+        // (~15s) tier, so Enhanced tiles stayed numeric-empty for tens of seconds.
+        private const val OEM_WARMUP_SWEEPS = 1           // skip OEM on sweep 1 only; sweep 2+ is FAST
+        // Maximum number of *user-selected* OEM DIDs polled every fast sweep on top
+        // of the round-robin. Sized to ~480ms extra budget (6 DIDs * ~80ms) so the
+        // graphed PIDs refresh at ~2 Hz even with a full provider list of 100+ DIDs.
+        private const val OEM_PRIORITY_PER_SWEEP = 6
+        private const val RECHECK_INTERVAL       = 10  // re-probe skipped PIDs every N sweeps
+        private const val OEM_RECHECK_INTERVAL   = 10  // re-probe OEM PIDs more aggressively
         // DTCs polled every ~24s assuming ~250ms sweep time on the fast tier.
         // Adjusted from 60 (which was tuned to the old 400ms loop) to keep the
         // wall-clock cadence the same after the latency overhaul.
@@ -130,6 +145,10 @@ class ObdBluetoothService @Inject constructor(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _usbAttachTick = MutableStateFlow(0)
+    val usbAttachTick: StateFlow<Int> = _usbAttachTick.asStateFlow()
+    fun notifyUsbAttached() { _usbAttachTick.value++ }
+
     private val _frameFlow = MutableSharedFlow<ObdFrame>(replay = 1, extraBufferCapacity = 10)
     val frameFlow: SharedFlow<ObdFrame> = _frameFlow.asSharedFlow()
 
@@ -178,6 +197,8 @@ class ObdBluetoothService @Inject constructor(
     /** Tracks consecutive "NO DATA" responses per PID for auto-skip logic. */
     private val noDataCounts = mutableMapOf<String, Int>()
     private var sweepCount = 0
+    /** Set to true when any PID response contains "SEARCHING" mid-sweep, indicating the adapter lost protocol lock. */
+    private var searchingDetectedThisSweep = false
 
     /**
      * Slow-tier value cache. PIDs that don't change rapidly (catalyst temps,
@@ -189,6 +210,14 @@ class ObdBluetoothService @Inject constructor(
     private val slowPidCache = mutableMapOf<String, Double>()
     private val slowPidRawCache = mutableMapOf<String, String>()
 
+    /**
+     * Fast-tier value cache. Graph PIDs are polled every sweep, but if a PID
+     * triggers auto-skip (2+ consecutive NO DATA), the last-known value is
+     * returned from this cache instead of a hard null that breaks the chart line.
+     */
+    private val fastPidCache = mutableMapOf<String, Double>()
+    private val fastPidRawCache = mutableMapOf<String, String>()
+
     /** Phase 4 — OEM provider chosen from VIN, plus the running cache of OEM PID
      *  values. We poll one OEM PID per sweep (round-robin via [oemPidCursor]) so the
      *  added latency is bounded — a 30-PID dictionary touches every value once every
@@ -197,7 +226,51 @@ class ObdBluetoothService @Inject constructor(
     private var oemProvider: OemPidProvider? = null
     private var oemPidCursor = 0
     private val oemValueCache = mutableMapOf<String, Double>()
+    /** Last VIN passed to [installOemProviderForVin]; avoids wiping [oemValueCache]
+     *  when handshake + workflow both call install with the same VIN.*/
+    private var lastOemInstallVin: String? = null
     private var lastOemHeader: String? = null  // current ATSH header set on the adapter
+    private var consecutiveOemNoData = 0       // tracks NO DATA cascade for protocol recovery
+    /** OEM keys permanently rejected by capability probe or NRC. Skipped in pollNextOemPid. */
+    private val oemRejectedKeys = mutableSetOf<String>()
+    private var probeJob: Job? = null
+    private val oemPollLogger = OemPollLogger(appContext.filesDir)
+
+    data class OemStatus(
+        val providerName: String?,
+        /** oemKey strings the active provider supports — used to filter the UI tile list. */
+        val activeOemKeys: Set<String>,
+        val totalDids: Int,
+        val skippedDids: Int,
+        val cachedValues: Int,
+        /** True while the capability probe is running. UI can show "checking..." placeholder. */
+        val probing: Boolean = false,
+        /** oemKeys that have been permanently rejected (NRC / repeated NODATA). UI hides these. */
+        val rejectedOemKeys: Set<String> = emptySet(),
+        /** Full OemPid list from the active provider — used by the ViewModel to synthesize
+         *  dynamic PidDescriptors for OBDb keys that don't exist in ALL_PIDS. */
+        val activePids: List<OemPid> = emptyList(),
+    )
+
+    private val _oemStatus = MutableStateFlow(OemStatus(null, emptySet(), 0, 0, 0))
+    val oemStatus: StateFlow<OemStatus> = _oemStatus.asStateFlow()
+
+    private fun refreshOemStatus(probing: Boolean = _oemStatus.value.probing) {
+        val provider = oemProvider
+        val skipped = noDataCounts.count { (k, v) ->
+            k.startsWith("OEM:") && v >= OEM_NO_DATA_SKIP_THRESHOLD
+        }
+        _oemStatus.value = OemStatus(
+            providerName = provider?.displayName,
+            activeOemKeys = provider?.pids?.map { it.oemKey }?.toSet() ?: emptySet(),
+            totalDids = provider?.pids?.size ?: 0,
+            skippedDids = skipped,
+            cachedValues = oemValueCache.size,
+            probing = probing,
+            rejectedOemKeys = oemRejectedKeys.toSet(),
+            activePids = provider?.pids ?: emptyList(),
+        )
+    }
 
     /** Serializes all ELM327 command sequences so concurrent callers (poll loop,
      *  VIN read, readiness read) never interleave on the serial stream. */
@@ -253,6 +326,7 @@ class ObdBluetoothService @Inject constructor(
         _state.value = BtState.Connecting
         _lastError.value = null
         connectStartMs = System.currentTimeMillis()
+        Timber.tag(TAG).i("connect() — MockObdConfig.enabled=${MockObdConfig.enabled}")
 
         // ── MOCK MODE ─────────────────────────────────────────────────────────
         if (MockObdConfig.enabled) {
@@ -283,6 +357,20 @@ class ObdBluetoothService @Inject constructor(
             return@withContext
         }
         // ─────────────────────────────────────────────────────────────────────
+
+        // Wipe OEM state unconditionally before any real connection attempt so
+        // stale values from a crashed/dropped prior session never appear in
+        // early live frames (applies to all 9 OEM providers).
+        oemValueCache.clear()
+        oemPidCursor = 0
+        lastOemHeader = null
+        consecutiveOemNoData = 0
+        oemProvider = null
+        lastOemInstallVin = null
+        oemRejectedKeys.clear()
+        probeJob?.cancel()
+        refreshOemStatus()
+        Timber.tag(TAG).i("connect() — OEM state reset before handshake")
 
         val addrSuffix = deviceAddress.takeLast(5)
         Timber.tag(TAG).i("connect requested addr=***$addrSuffix")
@@ -342,6 +430,8 @@ class ObdBluetoothService @Inject constructor(
 
             val handshakeStart = System.currentTimeMillis()
             initElm327()
+            val lockedProtocol = sendCommand("ATDP", timeoutMs = 2000, abortLinkOnIo = false)
+            Timber.tag(TAG).i("ATDP (protocol lock) → '${lockedProtocol?.trim() ?: "null"}'")
             probeAdapterCapability()
             val initDone = System.currentTimeMillis()
             discoverSupportedPids()
@@ -440,6 +530,8 @@ class ObdBluetoothService @Inject constructor(
             _state.value = BtState.Handshaking
             val handshakeStart = System.currentTimeMillis()
             initElm327()
+            val lockedProtocol = sendCommand("ATDP", timeoutMs = 2000, abortLinkOnIo = false)
+            Timber.tag(TAG).i("ATDP (protocol lock) → '${lockedProtocol?.trim() ?: "null"}'")
             probeAdapterCapability()
             val initDone = System.currentTimeMillis()
             discoverSupportedPids()
@@ -476,29 +568,41 @@ class ObdBluetoothService @Inject constructor(
         }
         adapterLock.lock()
         try {
-            repeat(2) { attempt ->
+            for (attempt in 0 until 5) {
                 try {
                     val raw = sendCommand(ObdProtocol.VIN_REQUEST, timeoutMs = 5000, abortLinkOnIo = false)
                     if (raw == null) {
                         Timber.tag(TAG).i("VIN attempt ${attempt + 1}: no response")
-                        if (attempt == 0) Thread.sleep(500)
-                        return@repeat
+                        Thread.sleep((400 + attempt * 350).toLong())
+                        continue
                     }
                     Timber.tag(TAG).d("VIN attempt ${attempt + 1} raw (${raw.length} chars): '${raw.take(200)}'")
+                    val compact = raw.replace(Regex("[\\s>\r\n]"), "").uppercase()
+                    val noiseOnly = compact == "STOPPED" ||
+                        compact.startsWith("SEARCHING") ||
+                        compact.isEmpty()
                     val vin = ObdProtocol.parseVin(raw)
                     if (vin != null) {
                         Timber.tag(TAG).i("VIN decoded from OBD (attempt ${attempt + 1}): $vin")
                         installOemProviderForVin(vin)
                         return vin
                     }
+                    if (noiseOnly) {
+                        Timber.tag(TAG).w(
+                            "VIN attempt ${attempt + 1}: ECU not ready (${raw.take(120).trim()}) — retry"
+                        )
+                        Thread.sleep((500 + attempt * 400).toLong())
+                        continue
+                    }
                     Timber.tag(TAG).i("VIN attempt ${attempt + 1}: parse returned null")
-                    if (attempt == 0) Thread.sleep(500)
+                    break
                 } catch (e: Exception) {
                     Timber.tag(TAG).w(e, "VIN attempt ${attempt + 1} failed")
-                    if (attempt == 0) Thread.sleep(500)
+                    Thread.sleep((300 + attempt * 200).toLong())
                 }
             }
-            Timber.tag(TAG).i("VIN read: both attempts failed")
+            Timber.tag(TAG).i("VIN read failed after retries — clearing OEM WMI")
+            installOemProviderForVin(null)
             return null
         } finally {
             adapterLock.unlock()
@@ -507,17 +611,153 @@ class ObdBluetoothService @Inject constructor(
 
     /** Phase 4 — pick an [OemPidProvider] matching the VIN's WMI prefix, gated by
      *  [BuildConfig.OEM_ENHANCED_PIDS]. Resets the OEM polling cursor + cache so
-     *  values from a previously-connected vehicle don't stick around. */
-    private fun installOemProviderForVin(vin: String?) {
+     *  values from a previously-connected vehicle don't stick around.
+     *
+     *  @param make      NHTSA-decoded make (e.g. "Ford"). Enables OBDb DB lookup.
+     *  @param model     NHTSA-decoded model (e.g. "F-150"). Enables OBDb DB lookup.
+     *  @param modelYear NHTSA-decoded year. Enables per-year command filtering. */
+    private fun installOemProviderForVin(
+        vin: String?,
+        make: String? = null,
+        model: String? = null,
+        modelYear: Int? = null,
+    ) {
+        val normalized = vin?.trim()?.uppercase(Locale.US)
+        if (normalized != null && normalized == lastOemInstallVin && oemProvider != null) {
+            Timber.tag(TAG).i(
+                "installOemProvider skipped — VIN unchanged (${normalized.take(8)}…); " +
+                    "preserving OEM cache (${oemValueCache.size} keys)"
+            )
+            return
+        }
+        lastOemInstallVin = normalized
         oemValueCache.clear()
         oemPidCursor = 0
         lastOemHeader = null
+        consecutiveOemNoData = 0
         if (!BuildConfig.OEM_ENHANCED_PIDS) {
             oemProvider = null
             Timber.tag(TAG).i("OEM enhanced PIDs disabled by build flag")
             return
         }
-        oemProvider = OemProviderRegistry.forVin(vin)
+        val wmi = vin?.take(3)?.uppercase() ?: "(null)"
+        Timber.tag(TAG).i(
+            "installOemProvider VIN=${vin?.take(8) ?: "null"} WMI=$wmi " +
+            "make=$make model=$model year=$modelYear adapter=${_adapterModel.value}"
+        )
+        oemProvider = OemProviderRegistry.forVin(vin, make, model, modelYear)
+        val provider = oemProvider
+        if (provider != null) {
+            Timber.tag(TAG).i(
+                "OEM provider installed: ${provider.displayName} (${provider.pids.size} DIDs) " +
+                "adapter=${_adapterModel.value}"
+            )
+            val didSummary = provider.pids.joinToString(separator = " ") {
+                "${it.oemKey}:${it.commands.last()}" +
+                if (it.requiresMsCan) "[MS-CAN]" else ""
+            }
+            Timber.tag(TAG).i("OEM DID list: $didSummary")
+        } else {
+            Timber.tag(TAG).w("No OEM provider for WMI=$wmi — only standard Mode 01 available")
+        }
+        refreshOemStatus()
+    }
+
+    /**
+     * Upgrade the OEM provider with NHTSA-decoded vehicle details. Called by the
+     * workflow manager after VIN decode succeeds (which happens after the initial
+     * VIN read). If the new data resolves to a better provider (e.g. OBDb DB
+     * match), the provider is replaced and OEM state is reset; otherwise the
+     * existing provider is preserved.
+     */
+    fun upgradeOemProvider(vin: String, make: String, model: String, year: Int) {
+        if (!BuildConfig.OEM_ENHANCED_PIDS) return
+        val candidate = OemProviderRegistry.forVin(vin, make, model, year)
+        if (candidate == null) return
+        if (candidate is DynamicOemPidProvider || oemProvider !is DynamicOemPidProvider) {
+            Timber.tag(TAG).i(
+                "OEM provider upgrade: ${oemProvider?.displayName} → ${candidate.displayName} " +
+                "(make=$make model=$model year=$year)"
+            )
+            oemValueCache.clear()
+            oemPidCursor = 0
+            lastOemHeader = null
+            consecutiveOemNoData = 0
+            oemRejectedKeys.clear()
+            oemProvider = candidate
+            lastOemInstallVin = vin.trim().uppercase(Locale.US)
+            oemPollLogger.startSession(vin, candidate.displayName)
+            refreshOemStatus()
+            launchCapabilityProbe(vin, make, model, year)
+        }
+    }
+
+    /**
+     * Launch the bounded capability probe on a background thread. The probe
+     * acquires [adapterLock] for each DID send, so it serialises correctly
+     * with the poll loop (which also holds the lock during each sweep).
+     */
+    private fun launchCapabilityProbe(vin: String, make: String, model: String, year: Int) {
+        probeJob?.cancel()
+        val provider = oemProvider ?: return
+        refreshOemStatus(probing = true)
+        probeJob = scope.launch {
+            val priorRejects: Set<String> = try {
+                oemPidSupportDao.getRejectedKeys(vin).toSet()
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "Failed to load prior probe rejects from Room")
+                emptySet()
+            }
+
+            val result = com.fullthrottlediag.app.core.bt.oem.CapabilityProbe.run(
+                provider = provider,
+                vin = vin,
+                dao = oemPidSupportDao,
+                sendSequence = { commands ->
+                    adapterLock.lock()
+                    try {
+                        var lastResponse: String? = null
+                        for (cmd in commands) {
+                            lastResponse = sendCommand(cmd, abortLinkOnIo = false)
+                        }
+                        lastResponse
+                    } finally {
+                        adapterLock.unlock()
+                    }
+                },
+                priorRejects = priorRejects,
+            )
+
+            oemRejectedKeys.clear()
+            oemRejectedKeys.addAll(result.rejected)
+
+            // Pre-mark rejected keys in noDataCounts so pollNextOemPid skips them
+            for (key in result.rejected) {
+                noDataCounts["OEM:$key"] = OEM_NO_DATA_SKIP_THRESHOLD + 1
+            }
+
+            refreshOemStatus(probing = false)
+            Timber.tag(TAG).i(
+                "Capability probe done: ${result.verified.size} ok, " +
+                "${result.rejected.size} rejected, ${result.unknown.size} unknown " +
+                "in ${result.durationMs}ms"
+            )
+
+            // Emit telemetry for probe results
+            val wmi = vin.take(3)
+            for (key in result.verified) {
+                com.fullthrottlediag.app.core.telemetry.FtdTelemetry.logOemPollOutcome(
+                    vinWmi = wmi, make = make, model = model, year = year,
+                    did = key, header = "", resultClass = "probe_verified",
+                )
+            }
+            for (key in result.rejected) {
+                com.fullthrottlediag.app.core.telemetry.FtdTelemetry.logOemPollOutcome(
+                    vinWmi = wmi, make = make, model = model, year = year,
+                    did = key, header = "", resultClass = "probe_rejected",
+                )
+            }
+        }
     }
 
     /** Phase 4 — round-robin one OEM PID per sweep. Honors [oemPidCursor], skips
@@ -529,42 +769,197 @@ class ObdBluetoothService @Inject constructor(
     private fun pollNextOemPid() {
         val provider = oemProvider ?: return
         if (provider.pids.isEmpty()) return
-        val idx = oemPidCursor % provider.pids.size
-        oemPidCursor = (oemPidCursor + 1) % provider.pids.size
-        val pid = provider.pids[idx]
+        if (_oemStatus.value.probing) return
+        if (sweepCount <= OEM_WARMUP_SWEEPS) {
+            Timber.tag(TAG).d("OEM polling deferred — warm-up sweep $sweepCount/$OEM_WARMUP_SWEEPS")
+            return
+        }
+        // Try up to provider.pids.size cursor advances to land on a poll-eligible
+        // PID (skips rejected / blacklisted entries without spending a sweep slot).
+        var attempts = 0
+        while (attempts < provider.pids.size) {
+            val idx = oemPidCursor % provider.pids.size
+            oemPidCursor = (oemPidCursor + 1) % provider.pids.size
+            val pid = provider.pids[idx]
+            attempts++
+            if (pid.oemKey in oemRejectedKeys) continue
+            if (shouldSkip("OEM:${pid.oemKey}")) {
+                val count = noDataCounts["OEM:${pid.oemKey}"] ?: 0
+                if (count == OEM_NO_DATA_SKIP_THRESHOLD) {
+                    Timber.tag(TAG).w("OEM PID ${pid.oemKey} skipped permanently (NODATA x$count)")
+                    noDataCounts["OEM:${pid.oemKey}"] = count + 1
+                }
+                continue
+            }
+            pollOemPid(pid)
+            return
+        }
+    }
+
+    /** Poll every OEM DID the user has selected for the live graph that is supported
+     *  on this vehicle (verified during the capability probe or already cached). This
+     *  runs in addition to the round-robin so user-graphed PIDs refresh every sweep
+     *  instead of waiting `provider.pids.size` cycles for their cursor turn.
+     *
+     *  Caller already holds [adapterLock]. */
+    private fun pollPriorityOemPids() {
+        val provider = oemProvider ?: return
+        if (provider.pids.isEmpty()) return
+        if (_oemStatus.value.probing) return
+        if (sweepCount <= OEM_WARMUP_SWEEPS) return
+        val selected = graphPidKeys
+        if (selected.isEmpty()) return
+        // Pull selected DIDs that haven't been permanently rejected. Sort so DIDs
+        // sharing the current header come first (avoids ATSH ping-pong).
+        val matched = provider.pids.filter { it.oemKey in selected && it.oemKey !in oemRejectedKeys }
+        if (matched.isEmpty()) return
+        val ordered = matched.sortedBy {
+            val hdr = it.commands.firstOrNull { c -> c.startsWith("ATSH", ignoreCase = true) }
+            if (hdr == lastOemHeader) 0 else 1
+        }
+        // Cap per sweep so we don't starve the Mode 01 cycle. 6 DIDs * ~80ms = ~480ms
+        // budget on top of the standard frame.
+        val cap = OEM_PRIORITY_PER_SWEEP
+        for (pid in ordered.take(cap)) {
+            if (shouldSkip("OEM:${pid.oemKey}")) continue
+            pollOemPid(pid)
+        }
+    }
+
+    /**
+     * Derive the ATCRA (CAN Receive Address) filter from an ATSH header.
+     * UDS response IDs are request + 8 on 11-bit CAN (e.g. 7E0 → 7E8).
+     * For the functional broadcast 7DF, return null so the caller sends ATAR.
+     */
+    private fun craForHeader(atsh: String): String? {
+        val hex = atsh.removePrefix("ATSH").removePrefix("atsh").trim()
+        if (hex.equals("7DF", ignoreCase = true)) return null
+        val addr = hex.toIntOrNull(16) ?: return null
+        return "ATCRA${"%03X".format(addr + 8)}"
+    }
+
+    /** Send the AT/UDS commands for [pid] and stash the parsed value in [oemValueCache].
+     *  Extracted from [pollNextOemPid] so [pollPriorityOemPids] can reuse the same
+     *  header-tracking and error-handling logic. */
+    private fun pollOemPid(pid: OemPid) {
         val skipKey = "OEM:${pid.oemKey}"
-        if (shouldSkip(skipKey)) {
-            Timber.tag(TAG).v("OEM ${pid.oemKey}: skipped (NRC throttled)")
+        val needsMsCan = pid.requiresMsCan
+        val canSwitchBus = _adapterModel.value != AdapterModel.Generic
+        if (needsMsCan && !canSwitchBus) {
+            Timber.tag(TAG).v("OEM ${pid.oemKey}: requires MS-CAN but adapter is Generic — skipping")
             return
         }
         try {
-            // Send ATSH header first (only if changed) then the UDS request line(s).
+            if (needsMsCan) {
+                Timber.tag(TAG).d("OEM bus → MS-CAN (STP53) for ${pid.oemKey}")
+                sendCommand("STP53", abortLinkOnIo = true)
+                pauseBetweenPids()
+            }
             val header = pid.commands.firstOrNull { it.startsWith("ATSH", ignoreCase = true) }
             if (header != null && header != lastOemHeader) {
                 sendCommand(header, abortLinkOnIo = true)
+                val cra = craForHeader(header)
+                if (cra != null) {
+                    sendCommand(cra, abortLinkOnIo = true)
+                } else {
+                    sendCommand("ATAR", abortLinkOnIo = true)
+                }
                 lastOemHeader = header
                 pauseBetweenPids()
             }
             val request = pid.commands.last()
-            val raw = sendCommand(request, abortLinkOnIo = true) ?: run {
-                Timber.tag(TAG).d("OEM ${pid.oemKey} req=$request hdr=$header → null")
+            val did = if (request.length >= 6) request.drop(2) else request
+            val t0 = System.nanoTime()
+            val raw = sendCommand(request, abortLinkOnIo = true)
+            val responseMs = (System.nanoTime() - t0) / 1_000_000
+            if (raw == null) {
+                Timber.tag(TAG).w(
+                    "OEM ${pid.oemKey} req=$request hdr=$header → null (transport failure) ${responseMs}ms"
+                )
+                oemPollLogger.log(sweepCount, pid.oemKey, did, header, responseMs, false, null)
                 return
             }
             recordNoData(skipKey, raw)
             val value = pid.parser(raw)
-            // Truncate raw to keep Loki ingest sane while still showing enough
-            // hex for protocol triage.
-            val rawTrim = raw.replace("\r", " ").replace("\n", " ").trim().take(48)
+            oemPollLogger.log(sweepCount, pid.oemKey, did, header, responseMs, value != null, value)
             if (value != null) {
+                consecutiveOemNoData = 0
+                val isFirstValue = !oemValueCache.containsKey(pid.oemKey)
                 oemValueCache[pid.oemKey] = value
-                Timber.tag(TAG).d("OEM ${pid.oemKey} req=$request → '$rawTrim' = $value")
+                if (isFirstValue) {
+                    Timber.tag(TAG).i(
+                        "OEM FIRST VALUE ${pid.oemKey} req=$request hdr=$header → $value ${pid.unit} ${responseMs}ms"
+                    )
+                } else {
+                    Timber.tag(TAG).d(
+                        "OEM ${pid.oemKey} req=$request → $value ${pid.unit} ${responseMs}ms"
+                    )
+                }
             } else {
-                Timber.tag(TAG).d("OEM ${pid.oemKey} req=$request → '$rawTrim' (parse=null)")
+                consecutiveOemNoData++
+                val reason = udsFailureReason(raw, did)
+                val noDataCount = noDataCounts[skipKey] ?: 0
+                Timber.tag(TAG).d(
+                    "OEM ${pid.oemKey} req=$request hdr=$header → $reason " +
+                    "(noData=$noDataCount/${OEM_NO_DATA_SKIP_THRESHOLD} cascade=$consecutiveOemNoData) ${responseMs}ms"
+                )
+                if (consecutiveOemNoData >= 3) {
+                    Timber.tag(TAG).w(
+                        "OEM protocol recovery: $consecutiveOemNoData consecutive NO DATA — resetting adapter state"
+                    )
+                    sendCommand("ATSP0", timeoutMs = 2500, abortLinkOnIo = false)
+                    sendCommand("ATSH7DF", abortLinkOnIo = false)
+                    sendCommand("ATAR", abortLinkOnIo = false)
+                    lastOemHeader = null
+                    consecutiveOemNoData = 0
+                }
             }
             pauseBetweenPids()
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "OEM PID ${pid.oemKey} poll failed")
+        } finally {
+            if (needsMsCan) {
+                Timber.tag(TAG).d("OEM bus → HS-CAN (STP33) after ${pid.oemKey}")
+                sendCommand("STP33", abortLinkOnIo = false)
+                lastOemHeader = null
+            }
         }
+    }
+
+    /**
+     * Log a full OEM PID session summary at INFO level — intended to be called just
+     * before clearing state on disconnect. Gives a single-glance view of which keys
+     * produced values, which were NODATA-blacklisted, and which were never reached,
+     * so one test session is enough to know what any vehicle actually supports.
+     */
+    private fun logOemSessionSummary() {
+        val provider = oemProvider ?: return
+        val allKeys = provider.pids.map { it.oemKey }.toSet()
+        val got = oemValueCache.keys.toSet()
+        val blacklisted = noDataCounts.entries
+            .filter { (k, v) -> k.startsWith("OEM:") && v >= OEM_NO_DATA_SKIP_THRESHOLD }
+            .map { it.key.removePrefix("OEM:") to it.value }
+            .sortedBy { it.first }
+        val partialNoData = noDataCounts.entries
+            .filter { (k, v) -> k.startsWith("OEM:") && v in 1 until OEM_NO_DATA_SKIP_THRESHOLD }
+            .map { it.key.removePrefix("OEM:") to it.value }
+            .sortedBy { it.first }
+        val neverPolled = allKeys - got - blacklisted.map { it.first }.toSet() -
+            partialNoData.map { it.first }.toSet()
+        val gotSummary = got.sorted().joinToString { k ->
+            "$k=${oemValueCache[k]}"
+        }
+        val blackSummary = blacklisted.joinToString { "${it.first}(${it.second}x)" }
+        val partialSummary = partialNoData.joinToString { "${it.first}(${it.second}x)" }
+        val neverSummary = neverPolled.sorted().joinToString()
+        Timber.tag(TAG).i(
+            "OEM session summary provider=${provider.displayName} " +
+            "sweeps=$sweepCount totalDids=${allKeys.size}\n" +
+            "  GOT(${got.size}): $gotSummary\n" +
+            "  BLACKLISTED(${blacklisted.size}): $blackSummary\n" +
+            "  PARTIAL_NODATA(${partialNoData.size}): $partialSummary\n" +
+            "  NEVER_POLLED(${neverPolled.size}): $neverSummary"
+        )
     }
 
     /**
@@ -704,11 +1099,13 @@ class ObdBluetoothService @Inject constructor(
             // expectations aren't disturbed by a half-completed sweep.
             sendCommand("ATSP0", timeoutMs = 1500, abortLinkOnIo = false)
 
-            // Sweep every 8th CAN ID in the standard 11-bit OBD/UDS request
-            // window. 8-step matches the OBD-II convention where ECU addresses
-            // are allocated `7E0, 7E8, …` and so on, but we widen the window
-            // to 0x700..0x7FF to catch BCM/SRS/ABS modules that live below.
-            val candidates = (0x700..0x7FF step 8).toList()
+            // Sweep 8-step CAN IDs in 0x700–0x7E7 (non-standard/body modules)
+            // plus individual standard OBD-II request slots 0x7E0–0x7E7.
+            // We intentionally skip 0x7E8–0x7FF — those are response addresses.
+            // Probing them generates phantom duplicates because the module whose
+            // request address is N responds to both N and N+8.
+            val candidates = (0x700..0x7DF step 8).toList() +
+                (0x7E0..0x7E7).toList()
             Timber.tag(TAG).i("scanNetworkModules — probing ${candidates.size} CAN IDs")
 
             for (addr in candidates) {
@@ -757,12 +1154,19 @@ class ObdBluetoothService @Inject constructor(
         } catch (e: Exception) {
             Timber.tag(TAG).w(e, "scanNetworkModules failed")
         } finally {
+            noDataCounts.clear()
             adapterLock.unlock()
         }
 
-        _vehicleInfo.value = _vehicleInfo.value.copy(discoveredModules = results)
-        Timber.tag(TAG).i("scanNetworkModules complete — ${results.size} live modules")
-        results
+        val deduped = results
+            .groupBy { it.displayName }
+            .values
+            .map { group -> group.maxByOrNull { it.dtcCodes.size } ?: group.first() }
+            .sortedBy { it.address }
+
+        _vehicleInfo.value = _vehicleInfo.value.copy(discoveredModules = deduped)
+        Timber.tag(TAG).i("scanNetworkModules complete — ${results.size} raw, ${deduped.size} deduped modules")
+        deduped
     }
 
     /**
@@ -987,6 +1391,8 @@ class ObdBluetoothService @Inject constructor(
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         Timber.tag(TAG).i("disconnect requested (was ${_state.value})")
+        logOemSessionSummary()
+        oemPollLogger.endSession()
         userRequestedDisconnect = true
         pollJob?.cancel()
         closeStreams()
@@ -1001,12 +1407,19 @@ class ObdBluetoothService @Inject constructor(
         sweepCount = 0
         slowPidCache.clear()
         slowPidRawCache.clear()
+        fastPidCache.clear()
+        fastPidRawCache.clear()
         oemProvider = null
         oemValueCache.clear()
         oemPidCursor = 0
         lastOemHeader = null
+        consecutiveOemNoData = 0
+        lastOemInstallVin = null
+        oemRejectedKeys.clear()
+        probeJob?.cancel()
         graphPidKeys = emptySet()
         loggedUnsupportedPids.clear()
+        refreshOemStatus()
         if (MockObdConfig.enabled) MockObdFrameSource.reset()
     }
 
@@ -1445,7 +1858,15 @@ class ObdBluetoothService @Inject constructor(
                 val basePidHex = probe.takeLast(2)
                 val basePid = basePidHex.toIntOrNull(16) ?: break
                 val nextSectorPid = basePid + 0x20
-                val raw = sendCommandInternal(probe, abortLinkOnIo = false) ?: break
+                var raw = sendCommandInternal(probe, abortLinkOnIo = false)
+                if (raw == null || raw.contains("SEARCHING", ignoreCase = true)) {
+                    // ECU hasn't settled yet — wait and retry once before giving up
+                    Timber.tag(TAG).w("PID discovery: $probe first attempt returned '${raw?.trim()}' — waiting 600ms and retrying")
+                    Thread.sleep(600)
+                    raw = sendCommandInternal(probe, abortLinkOnIo = false)
+                    Timber.tag(TAG).i("PID discovery: $probe retry → '${raw?.trim() ?: "null"}'")
+                }
+                if (raw == null) break
                 val found = ObdProtocol.parseSupportedPids(raw, probe)
                 if (found.isEmpty() && supported.isEmpty()) {
                     // Completely unsupported — bail with an empty set so poll falls back to unconditional polling.
@@ -1494,15 +1915,53 @@ class ObdBluetoothService @Inject constructor(
                 }
             }
 
-            // VIN — shortcuts through installOemProviderForVin so OEM PIDs come online.
+            // VIN — retry when ELM returns STOPPED/SEARCHING before Mode 09 is ready (field logcat).
             if (mode09.isEmpty() || 0x02 in mode09) {
-                readOptional(ObdProtocol.VIN_REQUEST, "VIN") { raw ->
-                    val vin = ObdProtocol.parseVin(raw)
-                    if (vin != null) {
-                        info = info.copy(vin = vin)
-                        installOemProviderForVin(vin)
+                for (attempt in 0 until 5) {
+                    try {
+                        val raw = sendCommandInternal(ObdProtocol.VIN_REQUEST, timeoutMs = 5000, abortLinkOnIo = false)
+                        if (raw == null) {
+                            Timber.tag(TAG).w("VIN read attempt ${attempt + 1}: no adapter response")
+                            Thread.sleep((400 + attempt * 350).toLong())
+                            continue
+                        }
+                        val compact = raw.replace(Regex("[\\s>\r\n]"), "").uppercase()
+                        val noiseOnly = compact == "STOPPED" ||
+                            compact.startsWith("SEARCHING") ||
+                            compact.isEmpty()
+                        val vin = ObdProtocol.parseVin(raw)
+                        if (vin != null) {
+                            Timber.tag(TAG).i("VIN decoded handshake attempt ${attempt + 1}: $vin")
+                            info = info.copy(vin = vin)
+                            installOemProviderForVin(vin)
+                            break
+                        }
+                        if (noiseOnly) {
+                            Timber.tag(TAG).w(
+                                "VIN attempt ${attempt + 1}: ECU not ready (${raw.take(120).trim()}) — retry"
+                            )
+                            Thread.sleep((500 + attempt * 400).toLong())
+                            continue
+                        }
+                        Timber.tag(TAG).w(
+                            "parseVin returned null — raw='${raw.take(220)}'"
+                        )
+                        break
+                    } catch (e: Exception) {
+                        Timber.tag(TAG).w(e, "vehicleInfo VIN read attempt ${attempt + 1} failed")
+                        Thread.sleep((300 + attempt * 200).toLong())
                     }
                 }
+                if (info.vin.isNullOrBlank()) {
+                    Timber.tag(TAG).w(
+                        "VIN not decoded after handshake retries — OEM WMI unknown (installing null provider)"
+                    )
+                    installOemProviderForVin(null)
+                }
+            } else {
+                Timber.tag(TAG).w(
+                    "VIN read skipped — Mode09 support bitmap omits PID 0x02 (mode09=$mode09)"
+                )
             }
             if (0x04 in mode09) {
                 readOptional(ObdProtocol.CALID_REQUEST, "CalID") { raw ->
@@ -1572,6 +2031,13 @@ class ObdBluetoothService @Inject constructor(
     private var connectStartMs: Long = 0L
 
     private fun startMockPolling() {
+        // For mock mode, inject a Ford provider so OEM Enhanced tiles are visible.
+        // This gives the full OEM tile set without hitting real UDS commands.
+        if (oemProvider == null) {
+            oemProvider = com.fullthrottlediag.app.core.bt.oem.FordEnhancedProvider
+            refreshOemStatus()
+            Timber.tag(TAG).i("MOCK — injected Ford OEM provider for UI preview")
+        }
         pollJob?.cancel()
         pollJob = scope.launch {
             var firstFrame = true
@@ -1598,6 +2064,15 @@ class ObdBluetoothService @Inject constructor(
         pollJob = scope.launch {
             var firstFrame = true
             while (_state.value == BtState.Connected) {
+                // Yield the adapter to the capability probe — it holds adapterLock
+                // per-DID and needs low-contention access to produce accurate results.
+                // While probing, skip Mode 01 sweeps entirely so the probe isn't
+                // starved waiting 4-5 seconds between each DID request.
+                if (_oemStatus.value.probing) {
+                    delay(200)
+                    continue
+                }
+
                 // Periodic DTC re-scan so codes that set after initial connect are picked up
                 if (sweepCount > 0 && sweepCount % DTC_RESCAN_INTERVAL == 0) {
                     try { fetchDtcs() } catch (e: Exception) {
@@ -1620,11 +2095,21 @@ class ObdBluetoothService @Inject constructor(
 
     private fun shouldSkip(cmd: String): Boolean {
         val count = noDataCounts[cmd] ?: return false
-        if (count < NO_DATA_SKIP_THRESHOLD) return false
-        return sweepCount % RECHECK_INTERVAL != 0
+        val isOem = cmd.startsWith("OEM:")
+        val threshold = if (isOem) OEM_NO_DATA_SKIP_THRESHOLD else NO_DATA_SKIP_THRESHOLD
+        if (count < threshold) return false
+        val recheck = if (isOem) OEM_RECHECK_INTERVAL else RECHECK_INTERVAL
+        return sweepCount % recheck != 0
     }
 
     private fun recordNoData(cmd: String, raw: String?) {
+        if (raw != null && raw.contains("SEARCHING", ignoreCase = true)) {
+            // Adapter lost protocol lock mid-session — don't penalise the PID;
+            // flag the sweep so pollFrame can re-send ATSP0 after all PIDs finish.
+            searchingDetectedThisSweep = true
+            Timber.tag(TAG).w("SEARCHING detected in response for $cmd — protocol lock lost, will recover after sweep")
+            return
+        }
         val isNoData = raw == null || raw.contains("NO DATA", ignoreCase = true) ||
             raw.contains("UNABLE", ignoreCase = true) || raw.contains("ERROR", ignoreCase = true)
         if (isNoData) {
@@ -1669,9 +2154,13 @@ class ObdBluetoothService @Inject constructor(
         try {
         val frameStart = System.currentTimeMillis()
         sweepCount++
+        searchingDetectedThisSweep = false
         return try {
             if (_state.value != BtState.Connected) return null
             val graphPidHexes = graphPidKeys.mapNotNull { GRAPH_PID_KEY_TO_MODE01_HEX[it] }.toSet()
+            if (sweepCount == 1 && graphPidHexes.isEmpty()) {
+                Timber.tag(TAG).w("sweep=1 graphPidKeys is EMPTY — live-data screen has not subscribed any PIDs")
+            }
             fun isGraphPid(pid: String): Boolean = pid.uppercase() in graphPidHexes
             val successPids = linkedSetOf<String>()
             val nullPids = linkedSetOf<String>()
@@ -1684,21 +2173,24 @@ class ObdBluetoothService @Inject constructor(
                 }
                 val cmd = "01$pid"
                 if (shouldSkip(cmd)) {
-                    Timber.tag(TAG).d("PID 0x$pid: value filtered out (auto-skip after repeated no data)")
                     skippedPids.add(pid)
-                    return null
+                    if (isGraphPid(pid)) {
+                        Timber.tag(TAG).w("Graph PID 0x$pid auto-skipped — returning cached value")
+                    }
+                    return fastPidCache[pid]
                 }
                 val raw = sendCommand(cmd, abortLinkOnIo = true)
                 recordNoData(cmd, raw)
                 val v = raw?.let(parser)
-                if (v == null) {
+                if (v != null) {
+                    successPids.add(pid)
+                    fastPidCache[pid] = v
+                } else {
                     nullPids.add(pid)
                     logPidFailure(pid, raw)
-                } else {
-                    successPids.add(pid)
                 }
                 pauseBetweenPids()
-                return v
+                return v ?: fastPidCache[pid]
             }
 
             fun pollRaw(pid: String): String? {
@@ -1708,20 +2200,23 @@ class ObdBluetoothService @Inject constructor(
                 }
                 val cmd = "01$pid"
                 if (shouldSkip(cmd)) {
-                    Timber.tag(TAG).d("PID 0x$pid: value filtered out (auto-skip after repeated no data)")
                     skippedPids.add(pid)
-                    return null
+                    if (isGraphPid(pid)) {
+                        Timber.tag(TAG).w("Graph PID 0x$pid (raw) auto-skipped — returning cached value")
+                    }
+                    return fastPidRawCache[pid]
                 }
                 val raw = sendCommand(cmd, abortLinkOnIo = true)
                 recordNoData(cmd, raw)
-                if (raw == null) {
+                if (raw != null) {
+                    successPids.add(pid)
+                    fastPidRawCache[pid] = raw
+                } else {
                     nullPids.add(pid)
                     logPidFailure(pid, raw)
-                } else {
-                    successPids.add(pid)
                 }
                 pauseBetweenPids()
-                return raw
+                return raw ?: fastPidRawCache[pid]
             }
 
             // Are we on a sweep that should physically poll slow-tier PIDs?
@@ -1733,23 +2228,29 @@ class ObdBluetoothService @Inject constructor(
             fun slowPoll(pid: String, parser: (String) -> Double?): Double? {
                 val cmd = "01$pid"
                 if (!pollSlowTier) {
-                    if (shouldSkip(cmd)) return null
+                    if (shouldSkip(cmd)) {
+                        skippedPids.add(pid)
+                        return slowPidCache[pid]
+                    }
                     return slowPidCache[pid]
                 }
-                val v = poll(pid, parser) ?: return null
-                slowPidCache[pid] = v
-                return v
+                val v = poll(pid, parser)
+                if (v != null) slowPidCache[pid] = v
+                return v ?: slowPidCache[pid]
             }
 
             fun slowPollRaw(pid: String): String? {
                 val cmd = "01$pid"
                 if (!pollSlowTier) {
-                    if (shouldSkip(cmd)) return null
+                    if (shouldSkip(cmd)) {
+                        skippedPids.add(pid)
+                        return slowPidRawCache[pid]
+                    }
                     return slowPidRawCache[pid]
                 }
-                val raw = pollRaw(pid) ?: return null
-                slowPidRawCache[pid] = raw
-                return raw
+                val raw = pollRaw(pid)
+                if (raw != null) slowPidRawCache[pid] = raw
+                return raw ?: slowPidRawCache[pid]
             }
 
             fun priorityPoll(pid: String, parser: (String) -> Double?): Double? =
@@ -1757,6 +2258,15 @@ class ObdBluetoothService @Inject constructor(
 
             fun priorityPollRaw(pid: String): String? =
                 if (isGraphPid(pid)) pollRaw(pid) else slowPollRaw(pid)
+
+            fun slowPollCatalystTemp(pid: String): Double? {
+                val raw = slowPollRaw(pid) ?: return null
+                val tempC = ObdProtocol.parseCatalystTemp(raw, pid) ?: return null
+                Timber.tag(TAG).d(
+                    "CAT temp PID 0x$pid raw=${raw.take(80)} tempC=$tempC tempF=${tempC * 9.0 / 5.0 + 32.0}",
+                )
+                return tempC
+            }
 
             // ── Core engine block — FAST tier (engine load, RPM, speed,
             //    timing, MAF, throttle) drives the live-data UI cadence.
@@ -1813,10 +2323,10 @@ class ObdBluetoothService @Inject constructor(
             val barometric  = slowPoll("33", ObdProtocol::parseBarometric)
 
             // ── Catalyst temps (slow — large thermal mass) ──────────────
-            val catB1S1 = slowPoll("3C") { ObdProtocol.parseCatalystTemp(it, "3C") }
-            val catB2S1 = slowPoll("3D") { ObdProtocol.parseCatalystTemp(it, "3D") }
-            val catB1S2 = slowPoll("3E") { ObdProtocol.parseCatalystTemp(it, "3E") }
-            val catB2S2 = slowPoll("3F") { ObdProtocol.parseCatalystTemp(it, "3F") }
+            val catB1S1 = slowPollCatalystTemp("3C")
+            val catB2S1 = slowPollCatalystTemp("3D")
+            val catB1S2 = slowPollCatalystTemp("3E")
+            val catB2S2 = slowPollCatalystTemp("3F")
 
             // ── Control module voltage + load + AFR + throttle / pedals ─
             //    Voltage / ambient / MIL counters are slow; the rest (load,
@@ -1892,24 +2402,76 @@ class ObdBluetoothService @Inject constructor(
             } else slowPidCache["ATRV"]
             if (atrvVoltage != null) slowPidCache["ATRV"] = atrvVoltage
 
-            // Phase 4 — one OEM mode-22 PID per sweep.
+            // Phase 4 — OEM Mode 22 polling.
+            //  1) Priority pass: poll every user-selected/graphed OEM DID this sweep
+            //     so the cards the tech is staring at refresh at ~2 Hz instead of
+            //     once every provider.size cycles (which can be 30+ seconds on F-150).
+            //  2) Round-robin pass: 4 DIDs per fast sweep (was 2) so the rest of the
+            //     enhanced PIDs fill in within ~30 sweeps even on big providers.
+            if (!pollSlowTier) pollPriorityOemPids()
             pollNextOemPid()
+            if (!pollSlowTier && sweepCount > OEM_WARMUP_SWEEPS && oemProvider != null) {
+                pollNextOemPid()
+                pollNextOemPid()
+                pollNextOemPid()
+            }
+            // Restore functional broadcast header + clear CRA filter after OEM
+            // phase so Mode 01 queries receive from all ECUs as expected.
+            if (lastOemHeader != null) {
+                sendCommand("ATSH7DF", abortLinkOnIo = false)
+                sendCommand("ATAR", abortLinkOnIo = false)
+            }
             val oemValues: Map<String, Double> = oemValueCache.toMap()
+            if (sweepCount % 10 == 0) refreshOemStatus()
+
+            // ── Protocol-lost recovery ─────────────────────────────────────────────
+            // If any PID this sweep returned "SEARCHING...", the adapter lost its
+            // protocol lock.  Re-send ATSP0 immediately and wipe noDataCounts for
+            // non-OEM PIDs so those PIDs get a clean slate on the next sweep rather
+            // than accumulating counts against a transient adapter problem.
+            if (searchingDetectedThisSweep) {
+                Timber.tag(TAG).w("sweep=$sweepCount SEARCHING detected — re-sending ATSP0 to recover protocol lock")
+                sendCommand("ATSP0", timeoutMs = 2500, abortLinkOnIo = false)
+                val recheck = sendCommand("ATDP", timeoutMs = 2000, abortLinkOnIo = false)
+                Timber.tag(TAG).w("protocol recovery ATDP → '${recheck?.trim() ?: "null"}'")
+                noDataCounts.keys.filter { !it.startsWith("OEM:") }.forEach { noDataCounts.remove(it) }
+                Timber.tag(TAG).i("noDataCounts cleared for Mode01 PIDs after protocol recovery")
+                searchingDetectedThisSweep = false
+            }
 
             val frameDurationMs = System.currentTimeMillis() - frameStart
-            val skipped = noDataCounts.count { it.value >= NO_DATA_SKIP_THRESHOLD }
+            val skipped = noDataCounts.count { (k, v) ->
+                val t = if (k.startsWith("OEM:")) OEM_NO_DATA_SKIP_THRESHOLD else NO_DATA_SKIP_THRESHOLD
+                v >= t
+            }
+            val tier = if (pollSlowTier) "FULL" else "FAST"
+
+            Timber.tag(TAG).d(
+                "sweep=$sweepCount tier=$tier dur=${frameDurationMs}ms " +
+                "ok=${successPids.size} null=${nullPids.size} skip=${skippedPids.size} " +
+                "graphPids=${graphPidHexes.joinToString(",")}" +
+                " ok=[${successPids.joinToString(",") { "0x$it" }}]" +
+                " null=[${nullPids.joinToString(",") { "0x$it" }}]" +
+                " skip=[${skippedPids.joinToString(",") { "0x$it" }}]",
+            )
+
             if (sweepCount % 10 == 0) {
+                val oemCacheSnapshot = if (oemValueCache.isEmpty()) "(empty)"
+                    else oemValueCache.entries.sortedBy { it.key }
+                        .joinToString { "${it.key}=${it.value}" }
+                val oemBlacklistedCount = noDataCounts.count { (k, v) ->
+                    k.startsWith("OEM:") && v >= OEM_NO_DATA_SKIP_THRESHOLD
+                }
                 Timber.tag(TAG).i(
                     "pollFrame sweep=$sweepCount dur=${frameDurationMs}ms " +
-                    "tier=${if (pollSlowTier) "FULL" else "FAST"} " +
-                    "skipped=$skipped supported=${supportedPids.size} " +
-                    "slowCached=${slowPidCache.size + slowPidRawCache.size}",
-                )
-                Timber.tag(TAG).i(
-                    "PID sweep results sweep=$sweepCount " +
-                        "ok=${successPids.joinToString(prefix = "[", postfix = "]") { "0x$it" }} " +
-                        "null=${nullPids.joinToString(prefix = "[", postfix = "]") { "0x$it" }} " +
-                        "skipped=${skippedPids.joinToString(prefix = "[", postfix = "]") { "0x$it" }}",
+                    "tier=$tier " +
+                    "ok=${successPids.size} null=${nullPids.size} skip=${skippedPids.size} " +
+                    "autoSkip=$skipped supported=${supportedPids.size} " +
+                    "slowCached=${slowPidCache.size + slowPidRawCache.size} " +
+                    "oemProvider=${oemProvider?.displayName ?: "none"} " +
+                    "oemCached=${oemValueCache.size} oemBlacklisted=$oemBlacklistedCount " +
+                    "oemCache=$oemCacheSnapshot " +
+                    "noDataMap=${noDataCounts.filter { it.value > 0 }.entries.joinToString(",") { "${it.key}=${it.value}" }}",
                 )
             }
 

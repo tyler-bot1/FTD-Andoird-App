@@ -95,6 +95,42 @@ val WorkflowState.sessionId: Int?
         else -> null
     }
 
+/**
+ * Sticky vehicle identity for the active workflow. Captured from VIN auto-decode
+ * or manual confirm and held across all subsequent state transitions so the UI
+ * can render a stable "YYYY MAKE MODEL" header even while in `SessionCreated`,
+ * `InitialScanRunning`, `LiveDataActive`, etc.
+ */
+data class IdentifiedVehicle(
+    val year: Int,
+    val make: String,
+    val model: String,
+    val vin: String?,
+) {
+    val label: String get() = "$year $make $model".trim()
+}
+
+/**
+ * Single source of truth for the "YYYY MAKE MODEL" header string. Used by every
+ * top-level diagnostics screen (Hub, DTC, Live Data) so they stay in sync with
+ * the workflow manager's sticky [DiagnosticWorkflowManager.identifiedVehicle]
+ * cache and fall back to the cached session row when the manager is Idle (e.g.
+ * cold app start where a session is being reopened).
+ *
+ * Returns an empty string when the vehicle isn't known yet — caller decides the
+ * placeholder to render in that case.
+ */
+fun resolveVehicleLabel(
+    workflowManager: DiagnosticWorkflowManager,
+    diagRepo: com.fullthrottlediag.app.core.repository.DiagnosticRepository,
+): String {
+    workflowManager.identifiedVehicle.value?.let { return it.label }
+    val sid = workflowManager.state.value.sessionId ?: return ""
+    val cached = runCatching { diagRepo.getCachedSession(sid) }.getOrNull() ?: return ""
+    val joined = "${cached.vehicleYear} ${cached.vehicleMake} ${cached.vehicleModel}".trim()
+    return joined.takeIf { it.isNotBlank() && it != "0" } ?: ""
+}
+
 enum class PauseReason { BT_LOST, IGNITION_OFF, APP_BACKGROUNDED, ECU_TIMEOUT }
 
 enum class ConnectingPhase {

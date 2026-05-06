@@ -1,5 +1,10 @@
 package com.fullthrottlediag.app
 
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -53,6 +58,8 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.language.LanguagePreferences
 import com.fullthrottlediag.app.core.telemetry.FtdTelemetry
 import com.fullthrottlediag.app.core.tracking.ActiveLeroyTracker
 import com.fullthrottlediag.app.core.voice.VoiceCallManager
@@ -67,41 +74,118 @@ import com.fullthrottlediag.app.ui.navigation.NavBadgeViewModel
 import com.fullthrottlediag.app.ui.navigation.Screen
 import com.fullthrottlediag.app.ui.theme.FtdCyan
 import com.fullthrottlediag.app.ui.theme.FtdTheme
+import android.os.Build
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.util.Locale
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var voiceCallManager: VoiceCallManager
+    @Inject lateinit var unitPreferences: com.fullthrottlediag.app.core.units.UnitPreferences
+    @Inject lateinit var themePreferences: com.fullthrottlediag.app.core.theme.ThemePreferences
+    @Inject lateinit var obdService: ObdBluetoothService
+
+    /**
+     * Apply the user's saved UI language to the activity's base context so all
+     * resource lookups (`stringResource`, `Text(stringResource(...))`, etc.)
+     * resolve against the chosen locale. We read raw SharedPreferences here
+     * because Hilt hasn't injected anything yet at this point in the lifecycle.
+     *
+     * After the user picks a new language in Settings, the screen calls
+     * `Activity.recreate()`, which re-runs this method with the freshly saved
+     * value.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val tag = LanguagePreferences.readSavedTag(newBase)
+        val locale = Locale.forLanguageTag(tag)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { FtdApp(voiceCallManager) }
+        setContent { FtdApp(voiceCallManager, unitPreferences, themePreferences) }
+        // Handle USB attach when the app is launched cold by the USB intent
+        handleUsbAttachIntent(intent)
+    }
+
+    /**
+     * Called when the activity is already running and a USB OBD adapter is plugged
+     * in. Android delivers USB_DEVICE_ATTACHED here instead of re-creating the
+     * activity because we declared configChanges that include USB plug events.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleUsbAttachIntent(intent)
+    }
+
+    private fun handleUsbAttachIntent(intent: Intent?) {
+        if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        val device: UsbDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        } ?: return
+
+        val usbManager = getSystemService(USB_SERVICE) as UsbManager
+        Timber.tag("UsbObd").i(
+            "USB adapter attached — ${device.productName ?: device.deviceName} " +
+                "(vid=0x%04X pid=0x%04X)", device.vendorId, device.productId,
+        )
+
+        obdService.notifyUsbAttached()
+
+        if (usbManager.hasPermission(device)) {
+            kotlinx.coroutines.MainScope().launch { obdService.connectUsb(device) }
+        }
     }
 }
 
 @Composable
-private fun FtdApp(voiceCallManager: VoiceCallManager) {
-    FtdTheme {
+private fun FtdApp(
+    voiceCallManager: VoiceCallManager,
+    unitPreferences: com.fullthrottlediag.app.core.units.UnitPreferences,
+    themePreferences: com.fullthrottlediag.app.core.theme.ThemePreferences,
+) {
+    val unitSystem by unitPreferences.system.collectAsState()
+    val appTheme by themePreferences.theme.collectAsState()
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.fullthrottlediag.app.core.units.LocalUnitSystem provides unitSystem,
+    ) {
+    FtdTheme(darkTheme = appTheme == com.fullthrottlediag.app.core.theme.AppTheme.Dark) {
         val navController = rememberNavController()
         val authViewModel: AuthViewModel = hiltViewModel()
         val isLoggedIn    by authViewModel.isLoggedIn.collectAsState()
         val authChecked   by authViewModel.authChecked.collectAsState()
         val currentUser   by authViewModel.currentUser.collectAsState()
 
-        val shopFeatures = currentUser?.shopFeatures ?: com.fullthrottlediag.app.core.model.ShopFeatures()
+        // Admins (super_admin, shop_admin) always get both scanner + shop
+        // regardless of what the server returned in shopFeatures.
+        val shopFeatures = when {
+            currentUser?.isSuperAdmin == true || currentUser?.isShopAdmin == true ->
+                com.fullthrottlediag.app.core.model.ShopFeatures(scanner_enabled = true, shop_enabled = true)
+            else -> currentUser?.shopFeatures ?: com.fullthrottlediag.app.core.model.ShopFeatures()
+        }
 
         // After login, land users on their primary product screen:
         //   - Subscription admin: soft-block (web-only role) — see docs/identity-contract.md §6
-        //   - Shop-only or Combined: Workflow Board
+        //   - Shop user (any combination of shop / scanner): Dashboard ("Home" tab)
+        //     — surfaces today's appointments, active session resume, and quick
+        //     diagnostic launchers so the tech doesn't have to think about which
+        //     tab to open first.
         //   - Scanner-only: Diagnostic Hub (existing behavior)
         val startDestination = when {
             !isLoggedIn -> Screen.Login.route
             currentUser?.isSubscriptionAdmin == true -> Screen.SubscriptionAdminBlock.route
-            shopFeatures.shop_enabled -> Screen.WorkflowBoard.route
+            currentUser?.hasShop == true -> Screen.Dashboard.route
             else -> Screen.DiagnosticHub.route
         }
 
@@ -209,6 +293,7 @@ private fun FtdApp(voiceCallManager: VoiceCallManager) {
                 }
             }
         }
+    }
     }
 }
 

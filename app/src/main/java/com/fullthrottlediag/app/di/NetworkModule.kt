@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
+import com.fullthrottlediag.app.core.net.FallbackDns
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import timber.log.Timber
@@ -91,6 +92,7 @@ object NetworkModule {
         }
 
         return OkHttpClient.Builder()
+            .dns(FallbackDns)
             .addInterceptor { chain ->
                 val token = tokenStore.getToken()
                 val request = if (token != null) {
@@ -131,6 +133,7 @@ object NetworkModule {
                     else                   HttpLoggingInterceptor.Level.NONE
         }
         return OkHttpClient.Builder()
+            .dns(FallbackDns)
             .addInterceptor { chain ->
                 val token = tokenStore.getToken()
                 val request = if (token != null) {

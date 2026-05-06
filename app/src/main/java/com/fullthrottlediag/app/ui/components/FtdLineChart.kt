@@ -36,6 +36,14 @@ data class ChartSeries(
     val unit: String,
     val color: Color,
     val values: List<Double?>,
+    /**
+     * Optional engineering Y-axis hint (e.g. 0..100 for percentages, 0..8000 for RPM).
+     * When the live min/max range is collapsed (idle vehicle, identical samples,
+     * sensor returning a constant), the chart expands to at least this range so the
+     * trace is centered with meaningful tick labels instead of pinned to the
+     * bottom of the plot at 0.00.
+     */
+    val yHint: ClosedFloatingPointRange<Double>? = null,
 )
 
 /**
@@ -73,12 +81,7 @@ fun FtdLineChart(
     val allNonNull = series.flatMap { s -> s.values.mapNotNull { v -> v } }
     if (allNonNull.isEmpty()) return
 
-    val yMin = allNonNull.min()
-    val yMax = allNonNull.max()
-    val yRange = (yMax - yMin).coerceAtLeast(0.01)
-
-    // 5 Y-axis ticks (4 even segments) for higher readability
-    val yTicks = List(5) { i -> yMax - (yRange * i / 4.0) }
+    val singleSeries = series.size == 1
 
     val axisLabelStyle = MaterialTheme.typography.labelSmall
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
@@ -87,15 +90,45 @@ fun FtdLineChart(
     val primarySeries = series.firstOrNull { s -> s.values.any { it != null } } ?: series.first()
     val primaryNonNull = primarySeries.values.filterNotNull()
 
-    val singleSeries = series.size == 1
-    val unitSuffix = if (singleSeries) " ${primarySeries.unit}" else ""
-    val yAxisLabel = if (singleSeries) "${primarySeries.label} (${primarySeries.unit})"
-                     else series.joinToString(" / ") { "${it.label} (${it.unit})" }.ifBlank { "Value" }
-
     val xLabels: List<String> = remember(timestamps, maxLen) {
         buildXAxisLabels(timestamps, maxLen)
     }
-    val yAxisWidth = 56.dp
+    val yAxisWidth = if (singleSeries) 56.dp else 4.dp
+
+    // Single-series: shared scale with Y-axis labels.
+    // Multi-series: each line uses its own 0–1 normalised scale so a
+    // 12–14 V voltage line doesn't flatten against a 0–3000 RPM line.
+    val yMin: Double
+    val yMax: Double
+    val yRange: Double
+    val yTicks: List<Double>
+    if (singleSeries) {
+        val rawMin = allNonNull.min()
+        val rawMax = allNonNull.max()
+        val rawRange = rawMax - rawMin
+        val hint = primarySeries.yHint
+        // If the live trace is flat (e.g. idle throttle pinned at 0%), expand to
+        // the descriptor's engineering hint so the line doesn't visually weld to
+        // the bottom of the plot with all ticks reading 0.00.
+        if (hint != null && rawRange < (hint.endInclusive - hint.start) * 0.05) {
+            yMin = minOf(rawMin, hint.start)
+            yMax = maxOf(rawMax, hint.endInclusive)
+        } else {
+            yMin = rawMin
+            yMax = rawMax
+        }
+        yRange = (yMax - yMin).coerceAtLeast(0.01)
+        yTicks = List(5) { i -> yMax - (yRange * i / 4.0) }
+    } else {
+        yMin = 0.0
+        yMax = 1.0
+        yRange = 1.0
+        yTicks = emptyList()
+    }
+
+    val unitSuffix = if (singleSeries) " ${primarySeries.unit}" else ""
+    val yAxisLabel = if (singleSeries) "${primarySeries.label} (${primarySeries.unit})"
+                     else series.joinToString(" / ") { "${it.label} (${it.unit})" }.ifBlank { "Value" }
 
     Column(modifier = modifier) {
         Row(
@@ -104,21 +137,23 @@ fun FtdLineChart(
                 .height(chartHeight),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(
-                modifier = Modifier
-                    .width(yAxisWidth)
-                    .fillMaxHeight()
-                    .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.End,
-            ) {
-                yTicks.forEach { yVal ->
-                    Text(
-                        "${formatValue(yVal)}$unitSuffix",
-                        style = axisLabelStyle,
-                        color = axisColor,
-                        maxLines = 1,
-                    )
+            if (singleSeries) {
+                Column(
+                    modifier = Modifier
+                        .width(yAxisWidth)
+                        .fillMaxHeight()
+                        .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    yTicks.forEach { yVal ->
+                        Text(
+                            "${formatValue(yVal)}$unitSuffix",
+                            style = axisLabelStyle,
+                            color = axisColor,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
             Column(
@@ -136,16 +171,27 @@ fun FtdLineChart(
                     val usableH = size.height - padTop - padBottom
                     val w = size.width
 
-                    yTicks.forEach { yVal ->
-                        val y = padTop + usableH * (1.0 - (yVal - yMin) / yRange).toFloat()
-                        drawLine(
-                            color = gridColor,
-                            start = Offset(0f, y),
-                            end = Offset(w, y),
-                            strokeWidth = 1f,
-                        )
+                    if (singleSeries) {
+                        yTicks.forEach { yVal ->
+                            val y = padTop + usableH * (1.0 - (yVal - yMin) / yRange).toFloat()
+                            drawLine(
+                                color = gridColor,
+                                start = Offset(0f, y),
+                                end = Offset(w, y),
+                                strokeWidth = 1f,
+                            )
+                        }
+                    } else {
+                        for (i in 0..4) {
+                            val y = padTop + usableH * i / 4f
+                            drawLine(
+                                color = gridColor,
+                                start = Offset(0f, y),
+                                end = Offset(w, y),
+                                strokeWidth = 1f,
+                            )
+                        }
                     }
-                    // Vertical grid lines aligned with X-axis labels
                     val verticalSegments = (xLabels.size - 1).coerceAtLeast(1)
                     for (i in 0..verticalSegments) {
                         val x = w * i / verticalSegments
@@ -157,15 +203,19 @@ fun FtdLineChart(
                         )
                     }
 
-                    series.forEach { s ->
-                        drawSeriesSharedScale(
-                            series = s,
-                            yMin = yMin,
-                            yMax = yMax,
-                            paddingTop = padTop,
-                            paddingBottom = padBottom,
-                            paddingStart = 0f,
-                        )
+                    if (singleSeries) {
+                        series.forEach { s ->
+                            drawSeriesSharedScale(
+                                series = s,
+                                yMin = yMin,
+                                yMax = yMax,
+                                paddingTop = padTop,
+                                paddingBottom = padBottom,
+                                paddingStart = 0f,
+                            )
+                        }
+                    } else {
+                        series.forEach { s -> drawSeriesIndependentScale(s) }
                     }
                 }
                 Row(
@@ -217,15 +267,19 @@ fun FtdLineChart(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 series.forEach { s ->
-                    val last = s.values.lastOrNull { it != null }
+                    val nonNull = s.values.filterNotNull()
+                    val last = nonNull.lastOrNull()
                     if (last != null) {
+                        val minS = nonNull.min()
+                        val maxS = nonNull.max()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Canvas(Modifier.size(8.dp)) {
                                 drawCircle(color = s.color, radius = size.minDimension / 2)
                             }
                             Spacer(Modifier.width(4.dp))
+                            val rangeHint = if (!singleSeries) " [${formatValue(minS)}–${formatValue(maxS)}]" else ""
                             Text(
-                                "${s.label}: ${formatValue(last)} ${s.unit}",
+                                "${s.label}: ${formatValue(last)} ${s.unit}$rangeHint",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -324,11 +378,21 @@ private fun DrawScope.drawSeriesSharedScale(
 
     val path = Path()
     var started = false
+    var prevNonNull: Double? = null
     points.forEachIndexed { i, value ->
         if (value == null) {
-            started = false
+            val nextNonNull = if (i + 1 < points.size) points[i + 1] else null
+            if (prevNonNull != null && nextNonNull != null && started) {
+                val x = paddingStart + i * stepX
+                val bridged = prevNonNull!!
+                val y = paddingTop + usableHeight * (1.0 - (bridged - yMin) / range).toFloat()
+                path.lineTo(x, y)
+            } else {
+                started = false
+            }
             return@forEachIndexed
         }
+        prevNonNull = value
         val x = paddingStart + i * stepX
         val y = paddingTop + usableHeight * (1.0 - (value - yMin) / range).toFloat()
         if (!started) {
@@ -352,8 +416,19 @@ private fun DrawScope.drawSeriesIndependentScale(series: ChartSeries) {
     val nonNull = points.filterNotNull()
     if (nonNull.isEmpty()) return
 
-    val minVal = nonNull.min()
-    val maxVal = nonNull.max()
+    val rawMin = nonNull.min()
+    val rawMax = nonNull.max()
+    val rawRange = rawMax - rawMin
+    val hint = series.yHint
+    val minVal: Double
+    val maxVal: Double
+    if (hint != null && rawRange < (hint.endInclusive - hint.start) * 0.05) {
+        minVal = minOf(rawMin, hint.start)
+        maxVal = maxOf(rawMax, hint.endInclusive)
+    } else {
+        minVal = rawMin
+        maxVal = rawMax
+    }
     val range = (maxVal - minVal).coerceAtLeast(0.01)
 
     val paddingTop = 8f
@@ -364,12 +439,22 @@ private fun DrawScope.drawSeriesIndependentScale(series: ChartSeries) {
 
     val path = Path()
     var started = false
+    var prevNonNull: Double? = null
 
     points.forEachIndexed { i, value ->
         if (value == null) {
-            started = false
+            val nextNonNull = if (i + 1 < points.size) points[i + 1] else null
+            if (prevNonNull != null && nextNonNull != null && started) {
+                val x = i * stepX
+                val bridged = prevNonNull!!
+                val y = paddingTop + usableHeight * (1.0 - (bridged - minVal) / range).toFloat()
+                path.lineTo(x, y)
+            } else {
+                started = false
+            }
             return@forEachIndexed
         }
+        prevNonNull = value
         val x = i * stepX
         val y = paddingTop + usableHeight * (1.0 - (value - minVal) / range).toFloat()
         if (!started) {

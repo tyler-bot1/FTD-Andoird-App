@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
@@ -30,6 +31,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -69,6 +71,7 @@ import com.fullthrottlediag.app.ui.theme.FtdWarning
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpecialtyHubScreen(
+    onBack: () -> Unit = {},
     onNavigateToLabScope: () -> Unit = {},
     onNavigateToDynoTuning: () -> Unit = {},
     onNavigateToLeroy: (Int) -> Unit = {},
@@ -76,6 +79,8 @@ fun SpecialtyHubScreen(
     onNavigateToDtcLookup: () -> Unit = {},
     onNavigateToLiveData: () -> Unit = {},
     onNavigateToProcedures: () -> Unit = {},
+    onNavigateToReadiness: () -> Unit = {},
+    onNavigateToBidirControls: () -> Unit = {},
     viewModel: SpecialtyHubViewModel = hiltViewModel(),
 ) {
     val proceduresEnabled by viewModel.proceduresEnabled.collectAsState()
@@ -83,6 +88,15 @@ fun SpecialtyHubScreen(
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = FtdGray100,
+                        )
+                    }
+                },
                 title = {
                     Column {
                         Text("Tools", fontWeight = FontWeight.Bold, color = FtdGray100)
@@ -184,6 +198,31 @@ fun SpecialtyHubScreen(
                     accentColor = FtdSuccess,
                     onClick = onNavigateToLiveData,
                     modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ToolCard(
+                    icon = Icons.Filled.BatteryChargingFull,
+                    label = "Readiness Monitors",
+                    subtitle = "Mode 06 on-board test results (catalyst, EVAP, O2, misfire)",
+                    accentColor = FtdCyan,
+                    onClick = onNavigateToReadiness,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // ── Bi-directional controls (Mode 08) ───────────────────────
+            if (com.fullthrottlediag.app.BuildConfig.BIDIR_CONTROLS_ENABLED) {
+                ToolCard(
+                    icon = Icons.Filled.Speed,
+                    label = "Bi-Directional Controls",
+                    subtitle = "Mode 08 actuator commands (EVAP, fan, A/C)",
+                    accentColor = FtdWarning,
+                    onClick = onNavigateToBidirControls,
                 )
             }
 

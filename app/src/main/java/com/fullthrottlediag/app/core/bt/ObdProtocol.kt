@@ -19,7 +19,13 @@ object ObdProtocol {
         "ATS0",     // Spaces off
         "ATH0",     // Headers off
         "ATAL",     // Allow long (>7-byte) responses — needed for multi-frame DTC / VIN
-        "ATSTFF",   // Max OBD response timeout (~1s) so SEARCHING/ECU replies finish before next cmd
+        "ATAT1",    // Adaptive timing level 1 — lets the adapter shorten inter-frame
+                    // wait once it learns the vehicle's actual response latency. Level 2
+                    // (ATAT2) is more aggressive but can miss slow ECUs; level 1 is the
+                    // safe-fast default recommended by ELM/STN datasheets.
+        "ATST32",   // OBD response timeout ~200 ms (50 × 4 ms). ATSTFF (~1 s) was
+                    // overly conservative; most CAN ECUs reply in <50 ms and adaptive
+                    // timing further trims wait on subsequent frames.
         "ATSP0",    // Auto-detect protocol — first live PID poll negotiates with ECU
     )
 
@@ -30,6 +36,9 @@ object ObdProtocol {
 
     /** Mode 09 PID 00 — bitmap of supported Mode 09 PIDs. */
     const val MODE09_SUPPORT_PROBE = "0900"
+
+    /** Mode 06 MID 00 — bitmap of supported Mode 06 MIDs (test monitor IDs). */
+    const val MODE06_SUPPORT_PROBE = "0600"
 
     const val DTC_REQUEST   = "03"    // Mode 03: stored DTCs
     const val DTC_PENDING   = "07"    // Mode 07: pending DTCs
@@ -516,7 +525,80 @@ object ObdProtocol {
         return raw32 * 0.1
     }
 
-    fun parseOilTempPid64(raw: String): Double? = null  // placeholder — not a standard PID
+    // ── PID 13 / 1D — O2 sensor presence bitmaps ──────────────────────
+    fun parseO2SensorsPresent(raw: String): Int? = byteA(raw, "13")
+    fun parseO2SensorsPresent4Bank(raw: String): Int? = byteA(raw, "1D")
+
+    // ── PID 1E — auxiliary input status (PTO) ───────────────────────
+    fun parseAuxInputStatus(raw: String): Int? = byteA(raw, "1E")
+
+    // ── PID 53 — absolute EVAP system vapor pressure (kPa) ──────────
+    fun parseAbsoluteEvapPressure(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "53") ?: return null
+        if (bytes.size < 4) return null
+        return ((bytes[2] * 256.0) + bytes[3]) / 200.0
+    }
+
+    // ── PID 64 — engine percent torque points (5 bytes) ─────────────
+    data class TorquePoints(val idle: Double, val pt1: Double, val pt2: Double, val pt3: Double, val pt4: Double)
+    fun parseTorquePoints(raw: String): TorquePoints? {
+        val bytes = bytesMode01Pid(raw, "64") ?: return null
+        if (bytes.size < 7) return null
+        return TorquePoints(
+            idle = bytes[2].toDouble() - 125.0,
+            pt1 = bytes[3].toDouble() - 125.0,
+            pt2 = bytes[4].toDouble() - 125.0,
+            pt3 = bytes[5].toDouble() - 125.0,
+            pt4 = bytes[6].toDouble() - 125.0,
+        )
+    }
+
+    // ── PID 8D — throttle position G (%) ────────────────────────────
+    fun parseThrottlePosG(raw: String): Double? {
+        val b = byteA(raw, "8D") ?: return null
+        return b * 100.0 / 255.0
+    }
+
+    // ── PID A2 — cylinder fuel rate (mg/stroke) ─────────────────────
+    fun parseCylinderFuelRate(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "A2") ?: return null
+        if (bytes.size < 4) return null
+        return ((bytes[2] * 256.0) + bytes[3]) / 20.0
+    }
+
+    // ── PID A4 — transmission actual gear ratio ─────────────────────
+    fun parseTransmissionGear(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "A4") ?: return null
+        if (bytes.size < 6) return null
+        val actual = ((bytes[4] * 256.0) + bytes[5]) * 0.001
+        return if (actual > 0.0) actual else null
+    }
+
+    // ── PID 4F — max values (equiv ratio, O2 V, O2 mA, MAP) ────────
+    data class MaxSensorValues(val maxEquivRatio: Double, val maxO2Voltage: Double, val maxO2Current: Double, val maxMapPressure: Double)
+    fun parseMaxSensorValues(raw: String): MaxSensorValues? {
+        val bytes = bytesMode01Pid(raw, "4F") ?: return null
+        if (bytes.size < 6) return null
+        return MaxSensorValues(
+            maxEquivRatio = if (bytes[2] == 0) 2.0 else bytes[2].toDouble(),
+            maxO2Voltage = if (bytes[3] == 0) 8.0 else bytes[3].toDouble(),
+            maxO2Current = if (bytes[4] == 0) 128.0 else bytes[4].toDouble(),
+            maxMapPressure = if (bytes[5] == 0) 255.0 else bytes[5] * 10.0,
+        )
+    }
+
+    // ── PID 50 — max MAF air flow rate (g/s) ────────────────────────
+    fun parseMaxMafRate(raw: String): Double? {
+        val bytes = bytesMode01Pid(raw, "50") ?: return null
+        if (bytes.size < 4) return null
+        return ((bytes[2] * 256.0) + bytes[3]) * 0.1
+    }
+
+    // ── ATRV — adapter hardware battery voltage (STN/ELM) ───────────
+    fun parseAtrvVoltage(raw: String): Double? {
+        val cleaned = raw.replace(Regex("[^0-9.]"), "")
+        return cleaned.toDoubleOrNull()
+    }
 
     // ── Mode 01 PID 03 — fuel system status (bit-encoded byte pair) ─────
     fun parseFuelSystemStatus(raw: String): Pair<Int, Int>? {
@@ -689,29 +771,66 @@ object ObdProtocol {
     }
 
     // ── VIN (Mode 09 PID 02) ─────────────────────────────────────────────
+
+    /** True if Mode 09 PID $02 hex (49 02) appears in the payload. */
+    private fun responseContainsVinPid(raw: String): Boolean {
+        val c = raw.replace(Regex("[\\s>\r\n]"), "").uppercase()
+        return c.contains("4902")
+    }
+
     fun parseVin(raw: String): String? {
         if (raw.isBlank()) return null
-        val stripped = raw.uppercase()
+
+        // ELM "not ready" — STOPPED / SEARCHING before ECU responds to 0902 (field: OBDLink + ISO-9141).
+        val compactNoise = raw.replace(Regex("[\\s>\r\n]"), "").uppercase()
+        if (!responseContainsVinPid(raw)) {
+            val elmNoise = compactNoise == "STOPPED" ||
+                compactNoise.startsWith("SEARCHING") ||
+                compactNoise == ">" ||
+                compactNoise.startsWith("UNABLETOCONNECT")
+            if (elmNoise) {
+                Timber.tag("ObdBt").d("parseVin: ELM noise without Mode09 VIN (${compactNoise.take(40)})")
+                return null
+            }
+        }
+
+        // Strip ISO-TP raw frame-ID bytes BEFORE collapsing whitespace so we
+        // only remove bytes at actual line/frame boundaries, never inside payload.
+        // Some adapters (cheap ELM clones, older OBDLINK firmware with ATCAF0)
+        // emit raw ISO-TP framing without ELM sequence-number decorators:
+        //   "10 14 49 02 01 31 46 ..."   ← first frame (10 = FC, 14 = length)
+        //   "21 54 45 57 31 45 38 ..."   ← consecutive frame seq 0x21
+        //   "22 41 33 32 37 34 39 ..."   ← consecutive frame seq 0x22
+        // Stripping at line level keeps the regex byte-aligned and avoids
+        // corrupting nibble pairs in the actual VIN payload.
+        val preStripped = raw.uppercase()
+            .replace(Regex("(?m)^\\s*10[0-9A-F]{2}\\s+"), "")  // first-frame header+length at line start
+            .replace(Regex("(?m)^\\s*2[1-9A-F]\\s+"), "")       // consecutive-frame seq byte at line start
+
+        val stripped = preStripped
             .replace(Regex("(?m)^\\s*[0-9A-F]{1,2}:\\s*"), "")
             .replace(Regex("[\\s>\r\n\u0000]"), "")
         if (stripped.contains("NODATA") || stripped.contains("ERROR") || stripped.contains("UNABLETOCONNECT")) return null
 
         Timber.tag("ObdBt").d("parseVin stripped: '${stripped.take(120)}'")
 
-        val chunks = Regex("4902[0-9A-F]{2}([0-9A-F]*)").findAll(stripped)
+        // Remove leading preamble (e.g. "014") so 4902 aligns for hex extraction.
+        var subject = stripped
+        val ix4902 = stripped.indexOf("4902")
+        if (ix4902 > 0) {
+            subject = stripped.substring(ix4902)
+            Timber.tag("ObdBt").d("parseVin aligned to first 4902 at offset $ix4902")
+        }
+
+        val chunks = Regex("4902[0-9A-F]{2}([0-9A-F]*)").findAll(subject)
         val hexPayload = buildString {
             for (chunk in chunks) append(chunk.groupValues[1])
         }
 
         if (hexPayload.length < 34) {
-            val directVin = raw.uppercase()
-                .replace(Regex("[^A-HJ-NPR-Z0-9]"), "")
-                .let { Regex("[A-HJ-NPR-Z0-9]{17}").find(it)?.value }
-            if (directVin != null) {
-                Timber.tag("ObdBt").d("parseVin fallback direct-ASCII match: $directVin")
-                return directVin
-            }
-            Timber.tag("ObdBt").d("parseVin: hexPayload too short (${hexPayload.length} chars), raw='${raw.take(200)}'")
+            Timber.tag("ObdBt").w(
+                "parseVin: hexPayload too short (${hexPayload.length}); stripped='${stripped.take(96)}'"
+            )
             return null
         }
 
@@ -791,4 +910,395 @@ object ObdProtocol {
         } catch (_: Exception) {}
         return dtcs.distinct()
     }
+
+    // ── Freeze frame (Mode 02) helpers ────────────────────────────────────
+
+    /**
+     * Freeze frame responses are Mode 02: the ECU prefix is `42` instead of
+     * `41`, plus a one-byte frame number (almost always `00`) is sandwiched
+     * between the PID and the data payload. The Mode 01 parsers in this object
+     * search for `41<PID>` so we rewrite the response into Mode 01 shape:
+     *
+     *   `4205 00 7B`   →   `4105 7B`     (coolant temp at frame 0)
+     *   `42 0C 00 1A F8` → `41 0C 1A F8` (RPM at frame 0)
+     *
+     * This lets `readFreezeFrame()` reuse every existing Mode 01 parser
+     * without forking the implementation per service.
+     */
+    fun freezeFrameToMode01(raw: String, pidHex: String, frameNumber: String = "00"): String {
+        val pid = pidHex.uppercase().padStart(2, '0')
+        val frame = frameNumber.uppercase().padStart(2, '0')
+        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
+        if (compact.contains("NODATA")) return raw
+        // Drop the frame number byte that follows the echoed PID.
+        return compact.replace(Regex("42$pid$frame"), "41$pid")
+            // Some adapters omit the explicit frame byte (non-conformant) — handle that fallback.
+            .let { if (it == compact) compact.replace("42$pid", "41$pid") else it }
+    }
+
+    // ── Mode 06 — On-board monitoring test results ────────────────────────
+
+    /**
+     * One Mode 06 test slot. A single MID may publish many TIDs, each holding a
+     * measured value plus min/max thresholds. Pass = `value` is within
+     * [`minLimit`, `maxLimit`].
+     */
+    data class Mode06TestResult(
+        val mid: Int,
+        val tid: Int,
+        val unitAndScalingId: Int,
+        val value: Double,
+        val minLimit: Double,
+        val maxLimit: Double,
+        val pass: Boolean,
+        val unitLabel: String,
+        val midLabel: String,
+        val tidLabel: String,
+    )
+
+    /** Decode supported MIDs from the bitmap probes (0600 / 0620 / 0640 / 0660 / 0680 / 06A0). */
+    fun parseSupportedMode06Mids(raw: String, baseCommand: String): Set<Int> {
+        val baseMidHex = baseCommand.takeLast(2)
+        val baseMid = baseMidHex.toIntOrNull(16) ?: return emptySet()
+        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
+        if (compact.contains("NODATA")) return emptySet()
+        val m = Regex("46$baseMidHex([0-9A-F]{8})").find(compact) ?: return emptySet()
+        val payloadHex = m.groupValues[1]
+        val bytes = (0 until payloadHex.length step 2).map { payloadHex.substring(it, it + 2).toInt(16) }
+        val supported = mutableSetOf<Int>()
+        for (byteIdx in 0..3) {
+            val byte = bytes[byteIdx]
+            for (bitIdx in 0..7) {
+                if (byte and (0x80 shr bitIdx) != 0) {
+                    supported.add(baseMid + byteIdx * 8 + bitIdx + 1)
+                }
+            }
+        }
+        return supported
+    }
+
+    /**
+     * Parse one Mode 06 MID response (`06 MID`). Each MID returns one or more
+     * 9-byte test records: `46 MID TID UASID value(2) min(2) max(2)`.
+     *
+     * Returns every record found in the response, computing pass/fail from the
+     * limits and translating the unit-and-scaling ID into a human label.
+     */
+    fun parseMode06Result(raw: String, midHex: String): List<Mode06TestResult> {
+        val mid = midHex.uppercase().padStart(2, '0')
+        val midNum = mid.toIntOrNull(16) ?: return emptyList()
+        val compact = raw.replace(Regex("[\\s>\r\n\u0000]"), "").uppercase()
+        if (compact.contains("NODATA") || compact.contains("ERROR")) return emptyList()
+        val results = mutableListOf<Mode06TestResult>()
+        val pattern = Regex("46$mid([0-9A-F]{14})")
+        for (m in pattern.findAll(compact)) {
+            val record = m.groupValues[1]
+            val tid = record.substring(0, 2).toInt(16)
+            val uasid = record.substring(2, 4).toInt(16)
+            val rawValue = record.substring(4, 8).toInt(16)
+            val rawMin = record.substring(8, 12).toInt(16)
+            val rawMax = record.substring(12, 16).toInt(16)
+            val (scale, unit, signed) = uasidScale(uasid)
+            val value = applyUasid(rawValue, scale, signed)
+            val minLimit = applyUasid(rawMin, scale, signed)
+            val maxLimit = applyUasid(rawMax, scale, signed)
+            val pass = value in minLimit..maxLimit
+            results.add(
+                Mode06TestResult(
+                    mid = midNum,
+                    tid = tid,
+                    unitAndScalingId = uasid,
+                    value = value,
+                    minLimit = minLimit,
+                    maxLimit = maxLimit,
+                    pass = pass,
+                    unitLabel = unit,
+                    midLabel = MODE06_MID_LABELS[midNum] ?: "MID 0x${"%02X".format(midNum)}",
+                    tidLabel = "TID 0x${"%02X".format(tid)}",
+                )
+            )
+        }
+        return results
+    }
+
+    private fun applyUasid(raw: Int, scale: Double, signed: Boolean): Double {
+        val v = if (signed && raw >= 0x8000) raw - 0x10000 else raw
+        return v * scale
+    }
+
+    /** UASID → (scale, unit-label, signed). Covers the codes a typical ECU returns; unknown IDs default to raw integer. */
+    private fun uasidScale(uasid: Int): Triple<Double, String, Boolean> = when (uasid) {
+        0x01 -> Triple(1.0, "raw", false)
+        0x02 -> Triple(0.1, "raw", false)
+        0x03 -> Triple(0.01, "raw", false)
+        0x04 -> Triple(0.001, "raw", false)
+        0x05 -> Triple(0.0000305, "raw", false)
+        0x06 -> Triple(0.000305, "raw", false)
+        0x07 -> Triple(0.25, "rpm", false)
+        0x08 -> Triple(0.01, "km/h", false)
+        0x09 -> Triple(1.0, "km/h", false)
+        0x0A -> Triple(0.122, "mV", false)
+        0x0B -> Triple(0.001, "V", false)
+        0x0C -> Triple(0.01, "V", false)
+        0x0D -> Triple(0.00390625, "mA", false)
+        0x0E -> Triple(0.001, "A", false)
+        0x0F -> Triple(0.01, "A", false)
+        0x10 -> Triple(1.0, "ms", false)
+        0x11 -> Triple(0.1, "s", false)
+        0x12 -> Triple(1.0, "min", false)
+        0x13 -> Triple(1.0, "s", false)
+        0x14 -> Triple(0.0009766, "Ω·m", false)
+        0x15 -> Triple(0.001, "Ω", false)
+        0x16 -> Triple(1.0, "Ω", false)
+        0x17 -> Triple(0.1, "kPa (gauge)", false)
+        0x18 -> Triple(0.0117, "kPa (abs)", false)
+        0x19 -> Triple(0.079, "kPa", false)
+        0x1A -> Triple(1.0, "kPa", false)
+        0x1B -> Triple(10.0, "kPa", false)
+        0x1C -> Triple(0.01, "°/s", false)
+        0x1D -> Triple(0.5, "°/s", false)
+        0x1E -> Triple(0.0039062, "g/s", false)
+        0x1F -> Triple(0.00833, "g/s", false)
+        0x20 -> Triple(1.0, "Pa/s", false)
+        0x21 -> Triple(0.25, "kPa/s", false)
+        0x22 -> Triple(0.001, "kg/h", false)
+        0x23 -> Triple(0.01, "g/cyl", false)
+        0x24 -> Triple(0.01, "mg/stroke", false)
+        0x25 -> Triple(0.25, "°", true)   // crank angle, signed
+        0x26 -> Triple(0.01, "%", false)
+        0x27 -> Triple(0.001525879, "%", false)
+        0x28 -> Triple(0.1, "°C", true)   // signed temperature
+        0x29 -> Triple(0.0305, "kPa", false)
+        0x2A -> Triple(0.05, "kPa", false)
+        0x2B -> Triple(1.0, "rev", false)
+        0x2C -> Triple(1.0, "km", false)
+        0x2D -> Triple(0.122, "mV/500ms", false)
+        0x2E -> Triple(0.000305, "V/500ms", false)
+        0x2F -> Triple(0.000305, "mg/cm²", false)
+        0x30 -> Triple(1.0, "lambda", false)
+        0x31 -> Triple(0.000305, "lambda", false)
+        0x80 -> Triple(1.0, "raw (signed)", true)
+        0x81 -> Triple(0.1, "raw (signed)", true)
+        0x82 -> Triple(0.01, "raw (signed)", true)
+        else -> Triple(1.0, "uasid 0x${"%02X".format(uasid)}", false)
+    }
+
+    // ── Mode 05 — O2 sensor monitoring test results ─────────────────────────
+    // Legacy pre-CAN service (SAE J1979 §6.4). Each test is a (TID, sensor)
+    // pair. TID 0x01–0x0B are defined by the standard; OEM-specific TIDs may
+    // appear as well. Many CAN-only vehicles report these through Mode 06
+    // instead, so this function returning empty is normal for newer cars.
+
+    /** Support probes for Mode 05 — TID 00 returns a bitmap like Mode 01 PID 00. */
+    const val MODE05_SUPPORT_PROBE = "0500"
+
+    data class Mode05TestResult(
+        val tid: Int,
+        val sensorId: Int,
+        val value: Double,
+        val tidLabel: String,
+        val sensorLabel: String,
+        val unit: String,
+    )
+
+    /**
+     * Decode supported TIDs from Mode 05 TID 00 bitmap.
+     * Request `05 00 00` → response `45 00 BITMAP(4)`.
+     */
+    fun parseSupportedMode05Tids(raw: String): Set<Int> {
+        val compact = clean(raw)
+        if (compact.contains("NODATA")) return emptySet()
+        val m = Regex("4500([0-9A-F]{8})").find(compact) ?: return emptySet()
+        val payloadHex = m.groupValues[1]
+        val bytes = (0 until payloadHex.length step 2).map { payloadHex.substring(it, it + 2).toInt(16) }
+        val supported = mutableSetOf<Int>()
+        for (byteIdx in 0..3) {
+            val byte = bytes[byteIdx]
+            for (bitIdx in 0..7) {
+                if (byte and (0x80 shr bitIdx) != 0) {
+                    supported.add(byteIdx * 8 + bitIdx + 1)
+                }
+            }
+        }
+        return supported
+    }
+
+    /**
+     * Parse one Mode 05 TID+sensor response. Typical request: `05 TT SS` where
+     * TT = test ID, SS = sensor number. Response: `45 TT SS VVVV` (2-byte value).
+     *
+     * Scaling depends on the TID:
+     *   TID 01/02: rich-to-lean / lean-to-rich switch time → value × 0.004 s
+     *   TID 03/04/05: O2 sensor voltage thresholds → value × 0.005 V
+     *   TID 06/07/08: switch time thresholds → value × 0.004 s
+     *   TID 09:       sensor period → value × 0.04 s
+     *   All others default to raw integer.
+     */
+    fun parseMode05Result(raw: String, tid: Int, sensorId: Int): Mode05TestResult? {
+        val compact = clean(raw)
+        if (compact.contains("NODATA")) return null
+        val tidHex = "%02X".format(tid)
+        val sensorHex = "%02X".format(sensorId)
+        val m = Regex("45$tidHex$sensorHex([0-9A-F]{4})").find(compact) ?: return null
+        val rawValue = m.groupValues[1].toInt(16)
+        val (scale, unit) = mode05Scale(tid)
+        return Mode05TestResult(
+            tid = tid,
+            sensorId = sensorId,
+            value = rawValue * scale,
+            tidLabel = MODE05_TID_LABELS[tid] ?: "TID 0x$tidHex",
+            sensorLabel = mode05SensorLabel(sensorId),
+            unit = unit,
+        )
+    }
+
+    private fun mode05Scale(tid: Int): Pair<Double, String> = when (tid) {
+        0x01, 0x02, 0x06, 0x07, 0x08 -> 0.004 to "s"
+        0x03, 0x04, 0x05 -> 0.005 to "V"
+        0x09 -> 0.04 to "s"
+        else -> 1.0 to "raw"
+    }
+
+    private fun mode05SensorLabel(sensorId: Int): String = when (sensorId) {
+        0x01 -> "B1S1"
+        0x02 -> "B1S2"
+        0x03 -> "B1S3"
+        0x04 -> "B1S4"
+        0x05 -> "B2S1"
+        0x06 -> "B2S2"
+        0x07 -> "B2S3"
+        0x08 -> "B2S4"
+        else -> "Sensor 0x${"%02X".format(sensorId)}"
+    }
+
+    val MODE05_TID_LABELS: Map<Int, String> = mapOf(
+        0x01 to "Rich-to-Lean Switch Time",
+        0x02 to "Lean-to-Rich Switch Time",
+        0x03 to "Low Voltage for Switch Time",
+        0x04 to "High Voltage for Switch Time",
+        0x05 to "Rich-to-Lean Switch Threshold",
+        0x06 to "Lean-to-Rich Switch Threshold",
+        0x07 to "Minimum O2 Sensor Voltage",
+        0x08 to "Maximum O2 Sensor Voltage",
+        0x09 to "Transition Time Threshold",
+        0x0A to "Period Between Sensor Transitions",
+        0x0B to "Number of Sensor Transitions",
+    )
+
+    // O2 sensor IDs 0x01..0x08 (4 banks × 2 sensors max on V-engines)
+    val MODE05_SENSOR_IDS = (0x01..0x08).toList()
+
+    // ── Mode 08 — Request control of on-board system / test / component ───
+    // SAE J1979 §6.7. The ECU either accepts the command and actuates the
+    // output (positive response 48 TID …) or rejects it with a NRC (7F 08 xx).
+    // This is a generic OBD-II service distinct from UDS routineControl (31)
+    // and inputOutputControlByIdentifier (2F) — it works on any OBD-II
+    // vehicle without knowing OEM-specific DID addresses.
+
+    /** Support probe — TID 00 → bitmap of supported TIDs. */
+    const val MODE08_SUPPORT_PROBE = "0800"
+
+    data class Mode08Tid(
+        val tid: Int,
+        val label: String,
+    )
+
+    val KNOWN_MODE08_TIDS: List<Mode08Tid> = listOf(
+        Mode08Tid(0x01, "EVAP Canister Purge"),
+        Mode08Tid(0x02, "EVAP Canister Close"),
+        Mode08Tid(0x03, "Cooling Fan 1"),
+        Mode08Tid(0x04, "Cooling Fan 2"),
+        Mode08Tid(0x05, "A/C Clutch Relay"),
+        Mode08Tid(0x06, "Exhaust Gas Recirculation"),
+        Mode08Tid(0x07, "Secondary Air Pump"),
+        Mode08Tid(0x08, "Fuel Pump Relay"),
+    )
+
+    fun parseSupportedMode08Tids(raw: String): Set<Int> {
+        val compact = clean(raw)
+        if (compact.contains("NODATA")) return emptySet()
+        val m = Regex("4800([0-9A-F]{8})").find(compact) ?: return emptySet()
+        val payloadHex = m.groupValues[1]
+        val bytes = (0 until payloadHex.length step 2).map { payloadHex.substring(it, it + 2).toInt(16) }
+        val supported = mutableSetOf<Int>()
+        for (byteIdx in 0..3) {
+            val byte = bytes[byteIdx]
+            for (bitIdx in 0..7) {
+                if (byte and (0x80 shr bitIdx) != 0) {
+                    supported.add(byteIdx * 8 + bitIdx + 1)
+                }
+            }
+        }
+        return supported
+    }
+
+    /** Result of a Mode 08 command. */
+    sealed class Mode08Result {
+        data class Accepted(val tid: Int, val responseHex: String) : Mode08Result()
+        data class Rejected(val tid: Int, val nrc: String?) : Mode08Result()
+        data class Unsupported(val tid: Int) : Mode08Result()
+        data class Error(val tid: Int, val message: String) : Mode08Result()
+    }
+
+    fun parseMode08Response(raw: String, tid: Int): Mode08Result {
+        val compact = clean(raw)
+        val tidHex = "%02X".format(tid)
+        if (compact.contains("NODATA")) return Mode08Result.Unsupported(tid)
+        if (compact.contains("7F08")) {
+            val nrcMatch = Regex("7F08([0-9A-F]{2})").find(compact)
+            return Mode08Result.Rejected(tid, nrcMatch?.groupValues?.get(1))
+        }
+        if (compact.contains("48$tidHex")) {
+            return Mode08Result.Accepted(tid, compact)
+        }
+        return Mode08Result.Error(tid, "Unexpected response: ${compact.take(40)}")
+    }
+
+    /**
+     * Standardized Mode 06 MID assignments per SAE J1979 / ISO 15031-5. Covers
+     * O2 sensor banks, catalyst monitors, EGR/VVT, EVAP, secondary air, fuel
+     * system, and misfire monitoring. Manufacturers use proprietary MIDs above
+     * 0xA0; we surface those by hex for the tech to interpret.
+     */
+    val MODE06_MID_LABELS: Map<Int, String> = mapOf(
+        0x01 to "O2 Sensor Monitor B1S1",
+        0x02 to "O2 Sensor Monitor B1S2",
+        0x03 to "O2 Sensor Monitor B1S3",
+        0x04 to "O2 Sensor Monitor B1S4",
+        0x05 to "O2 Sensor Monitor B2S1",
+        0x06 to "O2 Sensor Monitor B2S2",
+        0x07 to "O2 Sensor Monitor B2S3",
+        0x08 to "O2 Sensor Monitor B2S4",
+        0x21 to "Catalyst Monitor Bank 1",
+        0x22 to "Catalyst Monitor Bank 2",
+        0x31 to "EGR / VVT Monitor Bank 1",
+        0x32 to "EGR / VVT Monitor Bank 2",
+        0x33 to "Cold Start Strategy Monitor",
+        0x34 to "PM Filter Monitor Bank 1",
+        0x35 to "PM Filter Monitor Bank 2",
+        0x36 to "Exhaust Gas Sensor Monitor Bank 1",
+        0x37 to "Exhaust Gas Sensor Monitor Bank 2",
+        0x38 to "Reagent System Monitor Bank 1",
+        0x39 to "Reagent System Monitor Bank 2",
+        0x3A to "NMHC Catalyst Monitor Bank 1",
+        0x3B to "NMHC Catalyst Monitor Bank 2",
+        0x3C to "NOx Adsorber Monitor Bank 1",
+        0x3D to "NOx Adsorber Monitor Bank 2",
+        0x3E to "Boost Pressure Monitor",
+        0x41 to "Fuel System Monitor Bank 1",
+        0x42 to "Fuel System Monitor Bank 2",
+        0x43 to "Misfire Monitor",
+        0xA1 to "Misfire Monitor — Cylinder 1 Data",
+        0xA2 to "Misfire Monitor — Cylinder 2 Data",
+        0xA3 to "Misfire Monitor — Cylinder 3 Data",
+        0xA4 to "Misfire Monitor — Cylinder 4 Data",
+        0xA5 to "Misfire Monitor — Cylinder 5 Data",
+        0xA6 to "Misfire Monitor — Cylinder 6 Data",
+        0xA7 to "Misfire Monitor — Cylinder 7 Data",
+        0xA8 to "Misfire Monitor — Cylinder 8 Data",
+        0xA9 to "Misfire Monitor — Cylinder 9 Data",
+        0xAA to "Misfire Monitor — Cylinder 10 Data",
+        0xAB to "Misfire Monitor — Cylinder 11 Data",
+        0xAC to "Misfire Monitor — Cylinder 12 Data",
+    )
 }

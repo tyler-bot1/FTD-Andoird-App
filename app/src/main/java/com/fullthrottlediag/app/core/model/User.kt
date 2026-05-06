@@ -22,6 +22,6 @@ data class User(
     // subscription_admin is intentionally INCLUDED for permission checks but
     // is gated to a soft-block screen at navigation time because they have no shopId.
     val isAdmin             get() = isSuperAdmin || isSubscriptionAdmin || isShopAdmin
-    val hasScanner          get() = shopFeatures.scanner_enabled || isSuperAdmin
-    val hasShop             get() = shopFeatures.shop_enabled || isSuperAdmin
+    val hasScanner          get() = shopFeatures.scanner_enabled || isSuperAdmin || isShopAdmin
+    val hasShop             get() = shopFeatures.shop_enabled || isSuperAdmin || isShopAdmin
 }

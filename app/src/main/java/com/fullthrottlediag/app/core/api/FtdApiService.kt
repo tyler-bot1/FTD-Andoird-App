@@ -1,6 +1,7 @@
 package com.fullthrottlediag.app.core.api
 
 import com.fullthrottlediag.app.core.model.AddReadingRequest
+import com.fullthrottlediag.app.core.model.AddSessionNoteRequest
 import com.fullthrottlediag.app.core.model.AuthorizationDetail
 import com.fullthrottlediag.app.core.model.AuthorizationSummary
 import com.fullthrottlediag.app.core.model.CreateAuthorizationRequest
@@ -17,6 +18,7 @@ import com.fullthrottlediag.app.core.model.ProceduresList
 import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.SessionNote
 import com.fullthrottlediag.app.core.model.SendAuthorizationResponse
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.model.UpdateAuthorizationRequest
@@ -154,6 +156,15 @@ interface FtdApiService {
         @Path("id") sessionId: Int,
         @Body body: AddReadingRequest,
     ): Response<OdbReading>
+
+    @GET("diagnostics/sessions/{id}/notes")
+    suspend fun listSessionNotes(@Path("id") sessionId: Int): Response<List<SessionNote>>
+
+    @POST("diagnostics/sessions/{id}/notes")
+    suspend fun addSessionNote(
+        @Path("id") sessionId: Int,
+        @Body body: AddSessionNoteRequest,
+    ): Response<SessionNote>
 
     @POST("diagnostics/sessions/{id}/analyze")
     suspend fun analyzeSession(@Path("id") id: Int): Response<AnalyzeResponse>

@@ -1,0 +1,5 @@
+# Captured: synthetic example
+# vehicle=spec-canonical
+# Single P0171 lean code stored
+# Adapter: any ELM327
+4301710000

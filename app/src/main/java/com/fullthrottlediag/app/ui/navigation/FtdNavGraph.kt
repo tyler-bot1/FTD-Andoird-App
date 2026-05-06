@@ -176,6 +176,7 @@ fun FtdNavGraph(
                 onNavigateToLiveData = { navController.navigate(Screen.LiveData.route) },
                 onNavigateToCodes = { navController.navigate(Screen.DtcLookup.route) },
                 onNavigateToNetwork = { navController.navigate(Screen.VehicleNetwork.route) },
+                onNavigateToTools = { navController.navigate(Screen.SpecialtyHub.route) },
             )
         }
 
@@ -267,6 +268,7 @@ fun FtdNavGraph(
         // ── Specialty tools ───────────────────────────────────────────────────
         composable(Screen.SpecialtyHub.route) {
             SpecialtyHubScreen(
+                onBack = { navController.popBackStack() },
                 onNavigateToLabScope = { navController.navigate(Screen.LabScope.route) },
                 onNavigateToDynoTuning = { navController.navigate(Screen.DynoTuning.route) },
                 onNavigateToLeroy = { id -> navController.navigate(Screen.Leroy.withId(id)) },

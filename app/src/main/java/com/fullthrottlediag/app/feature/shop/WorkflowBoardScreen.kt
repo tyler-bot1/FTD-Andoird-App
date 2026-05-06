@@ -5,14 +5,19 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,9 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -49,16 +57,21 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -218,19 +231,138 @@ private fun BoardColumns(
     onOpenRepairOrder: (Int) -> Unit,
     onQuickPhoto: (Int) -> Unit,
 ) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
+    // Visual affordances that the row scrolls horizontally:
+    //   1. Edge fades that appear only on the side(s) with more content.
+    //   2. Chevron icons that pulse/fade in sync with those edges.
+    //   3. A dot pager beneath showing column index, so technicians know
+    //      "I'm on column 3 of 7" without needing to swipe to discover it.
+    // These were missing — users couldn't tell the board scrolled at all.
+    val listState = rememberLazyListState()
+    val canScrollLeft by remember { derivedStateOf { listState.canScrollBackward } }
+    val canScrollRight by remember { derivedStateOf { listState.canScrollForward } }
+    val visibleColumnIndex by remember {
+        derivedStateOf { listState.firstVisibleItemIndex }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // Width tuned so two full columns + a peek of the next one fit on a
+            // typical phone landscape — that "peek" is the strongest possible
+            // affordance for "this scrolls".
+            val phoneColumnWidth = (maxWidth * 0.45f).coerceIn(220.dp, 280.dp)
+
+            LazyRow(
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(columns) { column ->
+                    val orders = grouped[column] ?: emptyList()
+                    BoardColumn(
+                        columnKey = column,
+                        orders = orders,
+                        uploadingPhotoRoId = uploadingPhotoRoId,
+                        onOpenRepairOrder = onOpenRepairOrder,
+                        onQuickPhoto = onQuickPhoto,
+                        columnWidth = phoneColumnWidth,
+                    )
+                }
+            }
+
+            ScrollEdgeAffordance(
+                visible = canScrollLeft,
+                alignment = Alignment.CenterStart,
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            )
+            ScrollEdgeAffordance(
+                visible = canScrollRight,
+                alignment = Alignment.CenterEnd,
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            )
+        }
+
+        if (columns.size > 1) {
+            ColumnPagerIndicator(
+                count = columns.size,
+                activeIndex = visibleColumnIndex,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Edge fade + chevron that fades in when the underlying [LazyRow] can scroll
+ * further in that direction. The fade is wide enough that a partially-visible
+ * column behind it still reads as "more content beyond" rather than "the row
+ * just ends here".
+ */
+@Composable
+private fun BoxScope.ScrollEdgeAffordance(
+    visible: Boolean,
+    alignment: Alignment,
+    icon: ImageVector,
+) {
+    val targetAlpha = if (visible) 1f else 0f
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = 180),
+        label = "edgeAffordanceAlpha",
+    )
+    if (alpha <= 0.01f) return
+    val isLeft = alignment == Alignment.CenterStart
+    val gradient = Brush.horizontalGradient(
+        colors = if (isLeft) {
+            listOf(FtdGray950.copy(alpha = 0.85f), Color.Transparent)
+        } else {
+            listOf(Color.Transparent, FtdGray950.copy(alpha = 0.85f))
+        },
+    )
+    Box(
+        modifier = Modifier
+            .align(alignment)
+            .fillMaxHeight()
+            .width(36.dp)
+            .background(gradient)
+            .alpha(alpha),
+        contentAlignment = Alignment.Center,
     ) {
-        items(columns) { column ->
-            val orders = grouped[column] ?: emptyList()
-            BoardColumn(
-                columnKey = column,
-                orders = orders,
-                uploadingPhotoRoId = uploadingPhotoRoId,
-                onOpenRepairOrder = onOpenRepairOrder,
-                onQuickPhoto = onQuickPhoto,
+        Icon(
+            imageVector = icon,
+            contentDescription = if (isLeft) "Scroll left for more columns" else "Scroll right for more columns",
+            tint = FtdGray100,
+        )
+    }
+}
+
+/**
+ * Tiny dot strip beneath the board so the user has an absolute "X of N"
+ * affordance even before they start dragging. The active dot tracks the
+ * left-most fully visible column.
+ */
+@Composable
+private fun ColumnPagerIndicator(
+    count: Int,
+    activeIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(count) { index ->
+            val isActive = index == activeIndex
+            val color = if (isActive) FtdCyan else FtdGray400.copy(alpha = 0.35f)
+            val size = if (isActive) 8.dp else 6.dp
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .size(size)
+                    .background(color, CircleShape),
             )
         }
     }
@@ -243,10 +375,11 @@ private fun BoardColumn(
     uploadingPhotoRoId: Int?,
     onOpenRepairOrder: (Int) -> Unit,
     onQuickPhoto: (Int) -> Unit,
+    columnWidth: Dp = 280.dp,
 ) {
     Column(
         modifier = Modifier
-            .width(280.dp)
+            .width(columnWidth)
             .fillMaxSize()
             .background(FtdGray700.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
             .padding(10.dp),

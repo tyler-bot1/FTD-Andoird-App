@@ -48,6 +48,14 @@ fun SensorFocusSheet(
 ) {
     val pid = ALL_PIDS.find { it.key == pidKey } ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
+    fun convert(v: Double?) = com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+        value = v,
+        sourceUnit = pid.unit,
+        system = unitSystem,
+        pressureKind = pid.pressureKind,
+    )
+    val displayUnit = convert(0.0).unit
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -70,7 +78,7 @@ fun SensorFocusSheet(
             )
             Spacer(Modifier.height(4.dp))
 
-            val currentValue = frameHistory.lastOrNull()?.let { pid.extract(it) }
+            val currentValue = frameHistory.lastOrNull()?.let { convert(pid.extract(it)).value }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -80,7 +88,7 @@ fun SensorFocusSheet(
                     style = FtdHudTileValue.copy(color = FtdAmber, fontSize = 36.sp, lineHeight = 40.sp),
                 )
                 Text(
-                    pid.unit,
+                    displayUnit,
                     style = FtdHudTileUnit.copy(color = FtdGray400, fontSize = 14.sp),
                     modifier = Modifier.padding(top = 12.dp),
                 )
@@ -88,8 +96,8 @@ fun SensorFocusSheet(
 
             Spacer(Modifier.height(16.dp))
 
-            val chartValues = remember(frameHistory, pidKey) {
-                frameHistory.map { pid.extract(it) }
+            val chartValues = remember(frameHistory, pidKey, unitSystem) {
+                frameHistory.map { convert(pid.extract(it)).value }
             }
 
             Card(
@@ -109,9 +117,10 @@ fun SensorFocusSheet(
                             series = listOf(
                                 ChartSeries(
                                     label = pid.label,
-                                    unit = pid.unit,
+                                    unit = displayUnit,
                                     color = FtdSparkline,
                                     values = chartValues,
+                                    yHint = pid.yHint,
                                 ),
                             ),
                             modifier = Modifier.fillMaxWidth(),
@@ -178,7 +187,7 @@ fun SensorFocusSheet(
                         max = nonNull.max(),
                         avg = nonNull.average(),
                         current = nonNull.last(),
-                        unit = pid.unit,
+                        unit = displayUnit,
                     )
                 }
             }

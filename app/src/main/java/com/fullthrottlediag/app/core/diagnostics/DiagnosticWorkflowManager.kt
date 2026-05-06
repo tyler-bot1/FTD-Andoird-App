@@ -179,6 +179,19 @@ class DiagnosticWorkflowManager @Inject constructor(
 
         Timber.tag(TAG).i("Vehicle identified: $year $make $model")
         _identifiedVehicle.value = IdentifiedVehicle(year, make, model, vin)
+        obdService.upgradeOemProvider(vin, make, model, year)
+
+        // Background OTA check for newer OEM PID database — fail-open, non-blocking
+        scope.launch {
+            try {
+                com.fullthrottlediag.app.core.bt.oem.db.OemPidDatabase.checkForUpdate(
+                    com.fullthrottlediag.app.BuildConfig.API_BASE_URL
+                )
+            } catch (e: Exception) {
+                Timber.tag(TAG).d(e, "OEM PID DB OTA check failed (non-fatal)")
+            }
+        }
+
         _state.value = WorkflowState.VehicleIdentified(
             vin = vin, make = make, model = model, year = year, adapterAddress = addr,
         )
@@ -192,6 +205,7 @@ class DiagnosticWorkflowManager @Inject constructor(
         val addr = lastAdapterAddress ?: ""
         lastVin = vin
         _identifiedVehicle.value = IdentifiedVehicle(year, make, model, vin)
+        if (vin != null) obdService.upgradeOemProvider(vin, make, model, year)
         _state.value = WorkflowState.VehicleIdentified(vin, make, model, year, addr)
         scope.launch { autoCreateSession() }
     }

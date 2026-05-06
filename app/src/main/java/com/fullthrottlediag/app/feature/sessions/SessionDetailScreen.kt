@@ -90,6 +90,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.bt.MockObdConfig
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
 import com.fullthrottlediag.app.core.model.CommonRepairActions
+import com.fullthrottlediag.app.core.model.LeroyAnalysisState
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import com.fullthrottlediag.app.core.model.OdbReading
 import com.fullthrottlediag.app.core.model.OutcomeStructured
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
@@ -900,6 +905,161 @@ private fun RepairOutcomeCard(
     }
 }
 
+/**
+ * Converts a raw [aiSummary] into safe human-readable Markdown.
+ *
+ * The backend stores the final Leroy [LeroyAnalysisState] JSON in the
+ * diagnostic_sessions.ai_summary column. If the string starts with `{`
+ * we parse it and rebuild a clean Markdown summary; otherwise we pass it
+ * through unchanged (it's already proper Markdown from an older analysis).
+ */
+private val _aiSummaryJson by lazy { Json { ignoreUnknownKeys = true } }
+
+/**
+ * The backend stores ai_summary in a 5000-char column, so longer analyses
+ * arrive truncated mid-document and the strict kotlinx parser rejects them.
+ * We walk the string, balance braces/brackets, and drop the last partial
+ * element so the leading (most important) fields can still be parsed.
+ */
+private fun repairTruncatedJsonForSession(raw: String): String {
+    val sb = StringBuilder(raw.length + 16)
+    var inString = false
+    var escape = false
+    val openStack = ArrayDeque<Char>()
+    var lastSafeLength = 0
+    var expectValue = false
+    for (c in raw) {
+        sb.append(c)
+        if (escape) { escape = false; continue }
+        if (inString) {
+            if (c == '\\') { escape = true; continue }
+            if (c == '"') {
+                inString = false
+                if (expectValue || (openStack.isNotEmpty() && openStack.last() == '[')) {
+                    lastSafeLength = sb.length
+                    expectValue = false
+                }
+            }
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            ':' -> expectValue = true
+            '{' -> { openStack.addLast('{'); expectValue = false }
+            '[' -> { openStack.addLast('['); expectValue = false }
+            '}' -> {
+                if (openStack.isNotEmpty() && openStack.last() == '{') openStack.removeLast()
+                lastSafeLength = sb.length; expectValue = false
+            }
+            ']' -> {
+                if (openStack.isNotEmpty() && openStack.last() == '[') openStack.removeLast()
+                lastSafeLength = sb.length; expectValue = false
+            }
+            ',' -> { lastSafeLength = sb.length; expectValue = false }
+        }
+    }
+    if (inString || sb.length > lastSafeLength) sb.setLength(lastSafeLength)
+    while (sb.isNotEmpty() && (sb.last() == ',' || sb.last().isWhitespace())) {
+        sb.setLength(sb.length - 1)
+    }
+    openStack.clear()
+    var ins = false
+    var esc = false
+    for (c in sb) {
+        if (esc) { esc = false; continue }
+        if (ins) {
+            if (c == '\\') esc = true
+            else if (c == '"') ins = false
+            continue
+        }
+        when (c) {
+            '"' -> ins = true
+            '{' -> openStack.addLast('{')
+            '[' -> openStack.addLast('[')
+            '}' -> if (openStack.isNotEmpty() && openStack.last() == '{') openStack.removeLast()
+            ']' -> if (openStack.isNotEmpty() && openStack.last() == '[') openStack.removeLast()
+        }
+    }
+    while (openStack.isNotEmpty()) {
+        sb.append(if (openStack.removeLast() == '{') '}' else ']')
+    }
+    return sb.toString()
+}
+
+private fun parseAnalysisStateLenient(raw: String): LeroyAnalysisState? {
+    return try {
+        _aiSummaryJson.decodeFromString(LeroyAnalysisState.serializer(), raw)
+    } catch (_: Exception) {
+        try {
+            _aiSummaryJson.decodeFromString(
+                LeroyAnalysisState.serializer(),
+                repairTruncatedJsonForSession(raw),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+private fun sanitizeAiSummaryForDisplay(raw: String): String {
+    val t = raw.trimStart()
+    if (!t.startsWith("{")) return raw
+    val parsed = parseAnalysisStateLenient(raw)
+    if (parsed != null) {
+        return buildString {
+            val summary = parsed.currentAssessment.summary
+                .takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") }
+            if (summary != null) {
+                appendLine("**Assessment:** $summary")
+                appendLine()
+            }
+            parsed.faultDomain?.let { domain ->
+                val label = domain.replace("_", " ")
+                    .split(" ").joinToString(" ") { it.replaceFirstChar(Char::uppercaseChar) }
+                appendLine("**Fault Domain:** $label")
+                appendLine()
+            }
+            if (parsed.likelyCauses.isNotEmpty()) {
+                appendLine("### Likely Causes")
+                parsed.likelyCauses.forEach { cause ->
+                    val pct = (cause.confidence * 100).toInt()
+                    appendLine("- **${cause.label}** ($pct%)")
+                    if (cause.explanation.isNotBlank()) appendLine("  ${cause.explanation}")
+                }
+                appendLine()
+            }
+            if (parsed.recommendedNextChecks.isNotEmpty()) {
+                appendLine("### Recommended Next Steps")
+                parsed.recommendedNextChecks.forEachIndexed { i, check ->
+                    appendLine("${i + 1}. **${check.action}**")
+                    if (check.rationale.isNotBlank()) appendLine("   ${check.rationale}")
+                }
+                appendLine()
+            }
+            parsed.customerSummary
+                ?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("{") }
+                ?.let {
+                    appendLine("### For the Customer")
+                    appendLine(it)
+                }
+        }.trim().ifBlank { "Analysis complete. Open the Leroy tab for the full breakdown." }
+    }
+    // Not a LeroyAnalysisState (or unparseable even after repair) — try
+    // pulling a summary out of common top-level keys.
+    return try {
+        val repaired = repairTruncatedJsonForSession(raw)
+        val obj = _aiSummaryJson.parseToJsonElement(repaired).jsonObject
+        val text = obj["leroy_conclusion"]?.jsonPrimitive?.contentOrNull
+            ?: obj["summary"]?.jsonPrimitive?.contentOrNull
+            ?: obj["final_summary"]?.jsonPrimitive?.contentOrNull
+            ?: obj["current_assessment"]?.jsonObject?.get("summary")?.jsonPrimitive?.contentOrNull
+        text?.takeIf { !it.trimStart().startsWith("{") }
+            ?: "Analysis complete. Open the Leroy tab for the full breakdown."
+    } catch (_: Exception) {
+        "Analysis complete. Open the Leroy tab for the full breakdown."
+    }
+}
+
 @Composable
 private fun AiAnalysisSummaryCard(
     aiSummary: String,
@@ -930,7 +1090,7 @@ private fun AiAnalysisSummaryCard(
             }
             Spacer(Modifier.height(10.dp))
             FtdMarkdown(
-                content = aiSummary,
+                content = sanitizeAiSummaryForDisplay(aiSummary),
                 modifier = Modifier.fillMaxWidth(),
                 aiDiagnosticLayout = true,
             )

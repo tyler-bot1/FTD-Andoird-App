@@ -12,6 +12,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -37,10 +38,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloseFullscreen
@@ -83,6 +86,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,7 +114,6 @@ import com.fullthrottlediag.app.core.diagnostics.AlertSeverity
 import com.fullthrottlediag.app.core.diagnostics.DiagnosticAlert
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import com.fullthrottlediag.app.feature.hub.ALL_PIDS
-import com.fullthrottlediag.app.feature.hub.GroupCategory
 import com.fullthrottlediag.app.feature.hub.PidCategory
 import com.fullthrottlediag.app.feature.hub.PidDescriptor
 import com.fullthrottlediag.app.feature.hub.PidGroup
@@ -122,6 +125,7 @@ import com.fullthrottlediag.app.ui.components.FtdLineChart
 import com.fullthrottlediag.app.ui.components.MockDataBanner
 import com.fullthrottlediag.app.ui.theme.FtdAmber
 import com.fullthrottlediag.app.ui.theme.FtdBorder
+import com.fullthrottlediag.app.ui.theme.FtdCyan
 import com.fullthrottlediag.app.ui.theme.FtdCardBg
 import com.fullthrottlediag.app.ui.theme.FtdError
 import com.fullthrottlediag.app.ui.components.LeroyIcon
@@ -137,7 +141,7 @@ import com.fullthrottlediag.app.ui.theme.FtdTeal
 import com.fullthrottlediag.app.ui.theme.FtdWarning
 import timber.log.Timber
 
-private enum class LiveViewMode { LIST, GRAPH }
+private enum class LiveViewMode { LIST, GRAPH, AUDIT }
 
 /** Wall-clock span of a captured clip (first → last frame). */
 private fun clipDurationLabel(frames: List<ObdFrame>): String {
@@ -273,8 +277,20 @@ fun LiveDataScreen(
     val pidVisibility by viewModel.pidVisibility.collectAsState()
     val supportedPidKeys by viewModel.supportedPidKeys.collectAsState()
     val identifiedVehicle by viewModel.identifiedVehicle.collectAsState()
+    val showActivePidsOnly by viewModel.showActivePidsOnly.collectAsState()
+    val showGraphPidPresets by viewModel.showGraphPidPresets.collectAsState()
+    val chartFrames by viewModel.chartFrames.collectAsState()
+    val graphTimeRange by viewModel.graphTimeRange.collectAsState()
+    val liveStreamStale by viewModel.liveStreamStale.collectAsState()
+    val pidAudit by viewModel.pidAudit.collectAsState()
+    val activeOemKeys by viewModel.activeOemKeys.collectAsState()
+    val allDescriptors by viewModel.allDescriptors.collectAsState()
+    val currentVehicleLabel = remember(identifiedVehicle) {
+        viewModel.vehicleLabel.takeIf { it.isNotBlank() }
+    }
 
     var permissionHint by remember { mutableStateOf<String?>(null) }
+    var isGraphFullscreen by remember { mutableStateOf(false) }
 
     val api31BtPermissions = remember {
         arrayOf(
@@ -322,7 +338,8 @@ fun LiveDataScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (!isGraphFullscreen) {
+                TopAppBar(
                 title = {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -344,12 +361,9 @@ fun LiveDataScreen(
                                 ),
                             )
                         }
-                        val vehicleHeader = remember(identifiedVehicle) {
-                            viewModel.vehicleLabel.takeIf { it.isNotBlank() }
-                        }
                         Text(
                             buildString {
-                                append(vehicleHeader ?: "PARAMETER STREAM")
+                                append(currentVehicleLabel ?: "PARAMETER STREAM")
                                 if (history.isNotEmpty()) append("  \u00B7  ${history.size} SAMPLES")
                                 if (isRecording) append("  \u00B7  REC ${recordedFrames.size}")
                                 if (!isRecording && recordedFrames.isNotEmpty()) {
@@ -373,40 +387,43 @@ fun LiveDataScreen(
                     containerColor = FtdGray950,
                     titleContentColor = FtdGray100,
                 ),
-            )
+                )
+            }
         },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = if (isGraphFullscreen) 0.dp else 12.dp),
         ) {
-            MockDataBanner()
+            if (!isGraphFullscreen) {
+                MockDataBanner()
 
-            permissionHint?.let { hint ->
-                Text(
-                    hint,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.error),
+                permissionHint?.let { hint ->
+                    Text(
+                        hint,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.error),
+                    )
+                }
+                val err = connectError
+                if (btState == ObdBluetoothService.BtState.Error && !err.isNullOrBlank()) {
+                    Text(
+                        err,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.error),
+                    )
+                }
+
+                ConnectionBar(
+                    state = btState,
+                    onConnect = { tryConnect() },
+                    onDisconnect = { viewModel.disconnect() },
                 )
-            }
-            val err = connectError
-            if (btState == ObdBluetoothService.BtState.Error && !err.isNullOrBlank()) {
-                Text(
-                    err,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.error),
-                )
-            }
 
-            ConnectionBar(
-                state = btState,
-                onConnect = { tryConnect() },
-                onDisconnect = { viewModel.disconnect() },
-            )
-
-            Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(4.dp))
+            }
 
             Box(modifier = Modifier.fillMaxSize()) {
                 when (btState) {
@@ -428,13 +445,9 @@ fun LiveDataScreen(
                         val displayFrame = if (isFrozen) frozenFrame else frame
                         if (displayFrame != null) {
                             val displayHistory = if (isFrozen && frozenHistory.isNotEmpty()) frozenHistory else history
-                            // While recording, graph the capture buffer so the chart matches what is being saved
-                            // (rolling session history can drop older samples mid-clip).
-                            val useRecordingGraph =
-                                isRecording && recordedFrames.takeLast(100).size >= 2
-                            val graphHistory =
-                                if (useRecordingGraph) recordedFrames.takeLast(100) else displayHistory
-                            val showGraphTimeline = !useRecordingGraph
+                            val displayChartFrames = if (isFrozen && frozenHistory.isNotEmpty()) frozenHistory else chartFrames
+                            val graphHistory = displayChartFrames
+                            val showGraphTimeline = true
                             val savedClipFrames = if (!isRecording && recordedFrames.isNotEmpty()) {
                                 recordedFrames.size
                             } else {
@@ -457,6 +470,10 @@ fun LiveDataScreen(
                                 pidStatusMap = pidStatusMap,
                                 activeGroup = activeGroup,
                                 suggestedGroup = suggestedGroup,
+                                showActivePidsOnly = showActivePidsOnly,
+                                showGraphPidPresets = showGraphPidPresets,
+                                supportedPidKeys = supportedPidKeys,
+                                vehicleLabel = currentVehicleLabel ?: "2014 Ford F-150",
                                 isRecording = isRecording,
                                 isFrozen = isFrozen,
                                 recordedFrameCount = recordedFrames.size,
@@ -464,9 +481,8 @@ fun LiveDataScreen(
                                 clipDurationText = clipDurationText,
                                 timelinePosition = timelinePosition,
                                 isTimelineLive = isTimelineLive,
-                                // Show every PID the tech has enabled via
-                                // "Manage PIDs" — tiles whose ECU hasn't
-                                // responded yet simply render "--" values.
+                                graphTimeRange = graphTimeRange,
+                                liveStreamStale = liveStreamStale,
                                 visiblePidKeys = pidVisibility.visiblePidKeys,
                                 onDismissAlert = { viewModel.dismissAlert(it) },
                                 onTogglePid = { viewModel.togglePidSelection(it) },
@@ -481,6 +497,17 @@ fun LiveDataScreen(
                                 onToggleCategoryVisibility = { viewModel.toggleCategoryVisibility(it) },
                                 onResetPidVisibility = { viewModel.resetPidVisibility() },
                                 onShowAllPids = { viewModel.showAllPids() },
+                                onToggleActivePidsOnly = { viewModel.toggleActivePidsOnly() },
+                                onSetShowGraphPidPresets = { viewModel.setShowGraphPidPresets(it) },
+                                onSetGraphTimeRange = { viewModel.setGraphTimeRange(it) },
+                                onSelectAllInCategory = { viewModel.selectAllInCategory(it) },
+                                onClearCategorySelection = { viewModel.clearCategorySelection(it) },
+                                pidAudit = pidAudit,
+                                supportedPidCount = 0,
+                                activeOemKeys = activeOemKeys,
+                                allDescriptors = allDescriptors,
+                                isFullscreen = isGraphFullscreen,
+                                onFullscreenChange = { isGraphFullscreen = it },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else if (loadingTimedOut) {
@@ -667,6 +694,10 @@ private fun LiveDataWorkflow(
     pidStatusMap: Map<String, PidStatus>,
     activeGroup: com.fullthrottlediag.app.feature.hub.PidGroup,
     suggestedGroup: com.fullthrottlediag.app.feature.hub.PidGroup?,
+    showActivePidsOnly: Boolean,
+    showGraphPidPresets: Boolean,
+    supportedPidKeys: Set<String>,
+    vehicleLabel: String,
     isRecording: Boolean,
     isFrozen: Boolean,
     recordedFrameCount: Int,
@@ -674,6 +705,8 @@ private fun LiveDataWorkflow(
     clipDurationText: String,
     timelinePosition: Int,
     isTimelineLive: Boolean,
+    graphTimeRange: GraphTimeRange = GraphTimeRange.FIVE_MIN,
+    liveStreamStale: Boolean = false,
     visiblePidKeys: Set<String>,
     onDismissAlert: (String) -> Unit,
     onTogglePid: (String) -> Unit,
@@ -688,17 +721,28 @@ private fun LiveDataWorkflow(
     onToggleCategoryVisibility: (PidCategory) -> Unit,
     onResetPidVisibility: () -> Unit,
     onShowAllPids: () -> Unit,
+    onToggleActivePidsOnly: () -> Unit,
+    onSetShowGraphPidPresets: (Boolean) -> Unit,
+    onSetGraphTimeRange: (GraphTimeRange) -> Unit = {},
+    onSelectAllInCategory: (PidCategory) -> Unit = {},
+    onClearCategorySelection: (PidCategory) -> Unit = {},
+    pidAudit: Map<String, PidAuditEntry> = emptyMap(),
+    supportedPidCount: Int = 0,
+    activeOemKeys: Set<String> = emptySet(),
+    allDescriptors: List<PidDescriptor> = ALL_PIDS,
+    isFullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var viewMode by remember { mutableStateOf(LiveViewMode.LIST) }
     var showManageSheet by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
+    var showCoverageSheet by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
         if (!isFullscreen) {
             ControlBar(
                 viewMode = viewMode,
-                onViewModeChange = { viewMode = it; isFullscreen = false },
+                onViewModeChange = { viewMode = it; onFullscreenChange(false) },
                 isRecording = isRecording,
                 isFrozen = isFrozen,
                 recordedFrameCount = recordedFrameCount,
@@ -708,7 +752,7 @@ private fun LiveDataWorkflow(
                 onToggleFreeze = onToggleFreeze,
                 onClearRecordedClip = onClearRecordedClip,
                 graphFullscreen = isFullscreen,
-                onToggleFullscreen = { isFullscreen = !isFullscreen },
+                onToggleFullscreen = { onFullscreenChange(!isFullscreen) },
             )
 
             Spacer(Modifier.height(4.dp))
@@ -717,17 +761,24 @@ private fun LiveDataWorkflow(
         Box(modifier = Modifier.weight(1f)) {
             when (viewMode) {
                 LiveViewMode.LIST -> {
-                    PidListView(
+                    PidGridView(
                         frame = frame,
                         alerts = alerts,
                         visiblePidKeys = visiblePidKeys,
                         selectedPids = selectedPids,
                         liveValues = liveValues,
                         pidStatusMap = pidStatusMap,
+                        showActivePidsOnly = showActivePidsOnly,
+                        activeOemKeys = activeOemKeys,
+                        allDescriptors = allDescriptors,
                         onDismissAlert = onDismissAlert,
                         onRequestManagePids = { showManageSheet = true },
+                        onRequestCoverage = { showCoverageSheet = true },
                         onToggleCategory = onToggleCategoryVisibility,
                         onToggleGraphPid = onTogglePid,
+                        onToggleActivePidsOnly = onToggleActivePidsOnly,
+                        onSelectAllInCategory = onSelectAllInCategory,
+                        onClearCategorySelection = onClearCategorySelection,
                     )
                 }
                 LiveViewMode.GRAPH -> {
@@ -735,39 +786,49 @@ private fun LiveDataWorkflow(
                         history = graphHistory,
                         showSessionTimeline = showGraphTimeline,
                         selectedPids = selectedPids,
+                        visiblePidKeys = visiblePidKeys,
                         liveValues = liveValues,
                         activeGroup = activeGroup,
                         suggestedGroup = suggestedGroup,
+                        showGraphPidPresets = showGraphPidPresets,
                         alerts = alerts,
+                        graphTimeRange = graphTimeRange,
+                        liveStreamStale = liveStreamStale,
+                        allDescriptors = allDescriptors,
                         onTogglePid = onTogglePid,
                         onSelectGroup = onSelectGroup,
+                        onSetShowGraphPidPresets = onSetShowGraphPidPresets,
+                        onSetGraphTimeRange = onSetGraphTimeRange,
                         timelinePosition = timelinePosition,
                         isTimelineLive = isTimelineLive,
                         onSeekTimeline = onSeekTimeline,
                         onReturnToLive = onReturnToLive,
                         isFullscreen = isFullscreen,
-                        onToggleFullscreen = { isFullscreen = !isFullscreen },
+                        onToggleFullscreen = { onFullscreenChange(!isFullscreen) },
                     )
                 }
+                LiveViewMode.AUDIT -> {
+                    PidAuditPanel(pidAudit = pidAudit, selectedPids = selectedPids)
+                }
             }
-        }
 
-        if (!isFullscreen) {
-            Button(
-                onClick = onAnalyzeNow,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .height(52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                LeroyIcon(size = 20.dp, tint = FtdGray100)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Analyze with Leroy",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                )
+            if (!isFullscreen) {
+                Button(
+                    onClick = onAnalyzeNow,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    LeroyIcon(size = 20.dp, tint = FtdGray100)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Analyze with Leroy",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
             }
         }
     }
@@ -780,6 +841,16 @@ private fun LiveDataWorkflow(
             onToggleCategory = onToggleCategoryVisibility,
             onReset = onResetPidVisibility,
             onShowAll = onShowAllPids,
+            showGraphPidPresets = showGraphPidPresets,
+            onSetShowGraphPidPresets = onSetShowGraphPidPresets,
+        )
+    }
+
+    if (showCoverageSheet) {
+        PidCoverageSheet(
+            vehicleLabel = vehicleLabel,
+            supportedPidKeys = supportedPidKeys,
+            onDismiss = { showCoverageSheet = false },
         )
     }
 }
@@ -835,7 +906,7 @@ private fun ControlBar(
             }
             Surface(
                 onClick = { onViewModeChange(LiveViewMode.GRAPH) },
-                shape = RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp),
+                shape = RoundedCornerShape(0.dp),
                 color = if (viewMode == LiveViewMode.GRAPH) FtdOrange else FtdCardBg,
                 border = BorderStroke(1.dp, if (viewMode == LiveViewMode.GRAPH) FtdOrange else FtdBorder),
             ) {
@@ -854,6 +925,32 @@ private fun ControlBar(
                         "GRAPH",
                         style = FtdHudTileLabel.copy(
                             color = if (viewMode == LiveViewMode.GRAPH) FtdGray950 else FtdGray400,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+            }
+            Surface(
+                onClick = { onViewModeChange(LiveViewMode.AUDIT) },
+                shape = RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp),
+                color = if (viewMode == LiveViewMode.AUDIT) FtdOrange else FtdCardBg,
+                border = BorderStroke(1.dp, if (viewMode == LiveViewMode.AUDIT) FtdOrange else FtdBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (viewMode == LiveViewMode.AUDIT) FtdGray950 else FtdGray400,
+                    )
+                    Text(
+                        "AUDIT",
+                        style = FtdHudTileLabel.copy(
+                            color = if (viewMode == LiveViewMode.AUDIT) FtdGray950 else FtdGray400,
                             fontWeight = FontWeight.Bold,
                         ),
                     )
@@ -1012,6 +1109,407 @@ private fun ControlBar(
 }
 
 // ─── PID List View ───────────────────────────────────────────────────────────
+
+@Composable
+private fun PidGridView(
+    frame: ObdFrame,
+    alerts: List<DiagnosticAlert>,
+    visiblePidKeys: Set<String>,
+    selectedPids: Set<String>,
+    liveValues: Map<String, Double?>,
+    pidStatusMap: Map<String, PidStatus>,
+    showActivePidsOnly: Boolean,
+    activeOemKeys: Set<String> = emptySet(),
+    allDescriptors: List<PidDescriptor> = ALL_PIDS,
+    onDismissAlert: (String) -> Unit,
+    onRequestManagePids: () -> Unit,
+    onRequestCoverage: () -> Unit,
+    onToggleCategory: (PidCategory) -> Unit,
+    onToggleGraphPid: (String) -> Unit,
+    onToggleActivePidsOnly: () -> Unit,
+    onSelectAllInCategory: (PidCategory) -> Unit = {},
+    onClearCategorySelection: (PidCategory) -> Unit = {},
+) {
+    val pidSections = remember(visiblePidKeys, liveValues, pidStatusMap, showActivePidsOnly, activeOemKeys, allDescriptors) {
+        categorizedLivePidSections(
+            visiblePidKeys = visiblePidKeys,
+            descriptors = allDescriptors,
+            liveValues = liveValues,
+            pidStatusMap = pidStatusMap,
+            activeOnly = showActivePidsOnly,
+            activeOemKeys = activeOemKeys,
+        )
+    }
+    val visibleGridCount = pidSections.sumOf { it.pids.size }
+    val hiddenCount = allDescriptors.size - visiblePidKeys.size
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (alerts.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                alerts.forEach { alert ->
+                    AlertBanner(alert = alert, onDismiss = { onDismissAlert(alert.id) })
+                }
+            }
+        }
+
+        if (frame.dtcCodes.isNotEmpty()) {
+            DtcBadgeRow(codes = frame.dtcCodes)
+            Spacer(Modifier.height(6.dp))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "PARAMETERS",
+                    style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
+                )
+                Text(
+                    buildString {
+                        append("Updated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM).format(frame.timestamp)}")
+                        if (showActivePidsOnly) append(" · active only")
+                    },
+                    style = FtdHudTileLabel.copy(color = FtdGray400),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PidHeaderChip(
+                    label = "ACTIVE ONLY",
+                    active = showActivePidsOnly,
+                    onClick = onToggleActivePidsOnly,
+                )
+                PidHeaderChip(
+                    label = "COVERAGE",
+                    active = false,
+                    onClick = onRequestCoverage,
+                )
+                PidHeaderChip(
+                    label = "MANAGE · ${visiblePidKeys.size}/${allDescriptors.size}",
+                    active = false,
+                    onClick = onRequestManagePids,
+                )
+            }
+        }
+        HorizontalDivider(color = FtdBorder)
+        Spacer(Modifier.height(6.dp))
+
+        if (pidSections.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(top = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = FtdGray400)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (showActivePidsOnly) "No active parameters yet" else "No parameters are visible",
+                    style = MaterialTheme.typography.titleSmall.copy(color = FtdGray100, fontWeight = FontWeight.SemiBold),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (showActivePidsOnly) {
+                        "Turn off Active Only to see waiting and no-data PIDs."
+                    } else {
+                        "Tap Manage PIDs to pick what to show."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(color = FtdGray400),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = if (showActivePidsOnly) onToggleActivePidsOnly else onRequestManagePids,
+                    colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+                ) { Text(if (showActivePidsOnly) "Show all visible PIDs" else "Manage PIDs") }
+            }
+            return
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 156.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            pidSections.forEach { section ->
+                item(
+                    key = "category-${section.category.name}",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    val catPidKeys = allDescriptors.filter { it.category == section.category }.map { it.key }.toSet()
+                    val catSelectedCount = catPidKeys.count { it in selectedPids }
+                    PidGridCategoryHeader(
+                        category = section.category,
+                        visibleCount = section.pids.size,
+                        selectedCount = catSelectedCount,
+                        totalCount = catPidKeys.size,
+                        onSelectAll = { onSelectAllInCategory(section.category) },
+                        onClear = { onClearCategorySelection(section.category) },
+                    )
+                }
+                gridItems(section.pids, key = { "tile-${it.key}" }) { pid ->
+                    val value = liveValues[pid.key]
+                    val status = pidStatusMap[pid.key] ?: PidStatus.Waiting
+                    val severity = severityForPid(pid.key, alerts)
+                    PidGridTile(
+                        pid = pid,
+                        value = value,
+                        status = status,
+                        selectedForGraph = pid.key in selectedPids,
+                        alertSeverity = severity,
+                        onToggleGraph = { onToggleGraphPid(pid.key) },
+                    )
+                }
+            }
+            if (hiddenCount > 0 && !showActivePidsOnly) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Surface(
+                        onClick = onRequestManagePids,
+                        shape = RoundedCornerShape(6.dp),
+                        color = FtdCardBg,
+                        border = BorderStroke(1.dp, FtdBorder),
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = FtdGray400, modifier = Modifier.size(16.dp))
+                            Text(
+                                "$hiddenCount more parameter${if (hiddenCount == 1) "" else "s"} hidden",
+                                style = FtdHudTileLabel.copy(color = FtdGray400, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "$visibleGridCount shown",
+                                style = FtdHudTileLabel.copy(color = FtdGray400),
+                            )
+                            Text("Show", style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PidGridCategoryHeader(
+    category: PidCategory,
+    visibleCount: Int,
+    selectedCount: Int = 0,
+    totalCount: Int = 0,
+    onSelectAll: () -> Unit = {},
+    onClear: () -> Unit = {},
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        color = FtdGray950,
+        border = BorderStroke(1.dp, FtdBorder.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Canvas(Modifier.size(7.dp)) {
+                drawCircle(color = colorForPidCategory(category), radius = size.minDimension / 2)
+            }
+            Text(
+                category.label.uppercase(),
+                style = FtdHudTileLabel.copy(
+                    color = colorForPidCategory(category),
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp,
+                ),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "$selectedCount/$totalCount",
+                style = FtdHudTileLabel.copy(color = FtdGray400, fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
+            )
+            Surface(
+                onClick = onSelectAll,
+                shape = RoundedCornerShape(4.dp),
+                color = if (selectedCount < totalCount) FtdCyan.copy(alpha = 0.15f) else FtdGray800,
+                border = BorderStroke(1.dp, if (selectedCount < totalCount) FtdCyan else FtdBorder),
+            ) {
+                Text(
+                    "All",
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = FtdHudTileLabel.copy(
+                        color = if (selectedCount < totalCount) FtdCyan else FtdGray400,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                    ),
+                )
+            }
+            if (selectedCount > 0) {
+                Surface(
+                    onClick = onClear,
+                    shape = RoundedCornerShape(4.dp),
+                    color = FtdError.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, FtdError.copy(alpha = 0.5f)),
+                ) {
+                    Text(
+                        "Clear",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = FtdHudTileLabel.copy(
+                            color = FtdError,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PidHeaderChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(6.dp),
+        color = if (active) FtdOrange else FtdCardBg,
+        border = BorderStroke(1.dp, if (active) FtdOrange else FtdBorder),
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            style = FtdHudTileLabel.copy(
+                color = if (active) FtdGray950 else FtdAmber,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.7.sp,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PidGridTile(
+    pid: PidDescriptor,
+    value: Double?,
+    status: PidStatus,
+    selectedForGraph: Boolean,
+    alertSeverity: AlertSeverity?,
+    onToggleGraph: () -> Unit,
+) {
+    val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
+    val display = com.fullthrottlediag.app.core.units.UnitFormatter.convert(
+        value = value,
+        sourceUnit = pid.unit,
+        system = unitSystem,
+        pressureKind = pid.pressureKind,
+    )
+    val color = colorForPid(pid.key)
+    val severityColor = alertSeverity?.let { colorForSeverity(it) }
+    val canToggleGraph = status != PidStatus.Unsupported || selectedForGraph
+    val statusText = display.value?.let { "${formatPidValue(it)} ${display.unit}" } ?: when (status) {
+        PidStatus.Unsupported -> "Unsupported"
+        PidStatus.NoData -> "No data"
+        PidStatus.Waiting -> "Waiting"
+        PidStatus.Responding -> "No data"
+    }
+    val statusColor = when {
+        display.value != null -> color
+        status == PidStatus.NoData -> FtdAmber
+        else -> FtdGray400
+    }
+
+    Surface(
+        onClick = { if (canToggleGraph) onToggleGraph() },
+        modifier = Modifier.fillMaxWidth().height(112.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = when {
+            selectedForGraph -> color.copy(alpha = 0.14f)
+            alertSeverity != null -> colorForSeverity(alertSeverity).copy(alpha = 0.08f)
+            else -> FtdCardBg
+        },
+        border = BorderStroke(
+            if (selectedForGraph || alertSeverity != null) 2.dp else 1.dp,
+            when {
+                selectedForGraph -> color
+                alertSeverity != null -> severityColor ?: FtdBorder
+                else -> FtdBorder
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Canvas(Modifier.size(8.dp)) {
+                    drawCircle(color = color, radius = size.minDimension / 2)
+                }
+                Text(
+                    pid.label,
+                    style = FtdHudTileLabel.copy(color = color, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selectedForGraph) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = "Selected for graph", tint = color, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    display.value?.let { formatPidValue(it) } ?: "--",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        color = if (display.value != null) FtdGray100 else FtdGray400,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 34.sp,
+                        lineHeight = 36.sp,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    display.unit.ifBlank { "unitless" },
+                    style = FtdHudTileLabel.copy(color = FtdGray400, fontFamily = FontFamily.Monospace),
+                    maxLines = 1,
+                )
+                Text(
+                    statusText,
+                    style = FtdHudTileLabel.copy(color = statusColor, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun PidListView(
@@ -1654,13 +2152,20 @@ private fun PidGraphView(
     history: List<ObdFrame>,
     showSessionTimeline: Boolean = true,
     selectedPids: Set<String>,
+    visiblePidKeys: Set<String>,
     liveValues: Map<String, Double?>,
     activeGroup: com.fullthrottlediag.app.feature.hub.PidGroup =
         com.fullthrottlediag.app.feature.hub.PidGroups.QUICK_TRIAGE,
     suggestedGroup: com.fullthrottlediag.app.feature.hub.PidGroup? = null,
+    showGraphPidPresets: Boolean = true,
     alerts: List<DiagnosticAlert> = emptyList(),
+    graphTimeRange: GraphTimeRange = GraphTimeRange.FIVE_MIN,
+    liveStreamStale: Boolean = false,
+    allDescriptors: List<PidDescriptor> = ALL_PIDS,
     onTogglePid: (String) -> Unit,
     onSelectGroup: (String) -> Unit = {},
+    onSetShowGraphPidPresets: (Boolean) -> Unit = {},
+    onSetGraphTimeRange: (GraphTimeRange) -> Unit = {},
     timelinePosition: Int = 0,
     isTimelineLive: Boolean = true,
     onSeekTimeline: (Int) -> Unit = {},
@@ -1668,8 +2173,9 @@ private fun PidGraphView(
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
 ) {
-    val selectedList = ALL_PIDS.filter { it.key in selectedPids }
+    val selectedList = allDescriptors.filter { it.key in selectedPids }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (suggestedGroup != null && suggestedGroup.key != activeGroup.key) {
             DtcSuggestionBanner(
@@ -1677,80 +2183,145 @@ private fun PidGraphView(
                 onApply = { onSelectGroup(suggestedGroup.key) },
             )
         }
+        // Time-range selector
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                GraphGroupChipRow(
-                    activeGroup = activeGroup,
-                    onSelectGroup = onSelectGroup,
-                )
-            }
-            // Fullscreen toggle — collapses the surrounding control bar and
-            // Analyze CTA so the chart can use the full screen height. Useful
-            // when the tech is staring at a single waveform during a snap test.
-            IconButton(onClick = onToggleFullscreen) {
-                Icon(
-                    if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen graph",
-                    tint = FtdOrange,
-                )
-            }
-        }
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            selectedList.forEach { pid ->
-                val pidColor = colorForPid(pid.key)
+            Text(
+                "TIME",
+                style = FtdHudTileLabel.copy(
+                    color = FtdGray400,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp,
+                ),
+            )
+            GraphTimeRange.values().forEach { range ->
+                val selected = range == graphTimeRange
                 Surface(
-                    onClick = { onTogglePid(pid.key) },
+                    onClick = { onSetGraphTimeRange(range) },
                     shape = RoundedCornerShape(4.dp),
-                    color = pidColor.copy(alpha = 0.15f),
+                    color = if (selected) FtdCyan.copy(alpha = 0.18f) else Color.Transparent,
                     border = BorderStroke(
                         1.dp,
-                        pidColor,
+                        if (selected) FtdCyan else FtdBorder,
                     ),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Canvas(Modifier.size(8.dp)) {
-                            drawCircle(color = pidColor, radius = size.minDimension / 2)
-                        }
-                        Text(
-                            pid.label,
-                            style = FtdHudTileLabel.copy(
-                                color = pidColor,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            maxLines = 1,
-                        )
-                        Text(
-                            "remove",
-                            style = FtdHudTileLabel.copy(color = FtdGray400),
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        range.label,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        style = FtdHudTileLabel.copy(
+                            color = if (selected) FtdCyan else FtdGray400,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
-            if (selectedList.isEmpty()) {
-                Text(
-                    "Add graph PIDs from the LIST tab.",
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    style = FtdHudTileLabel.copy(color = FtdGray400),
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (isFullscreen) 4.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showGraphPidPresets) {
+                    Text(
+                        "ADD PIDS — TAP TO ADD/REMOVE",
+                        style = FtdHudTileLabel.copy(
+                            color = FtdGray400,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { onSetShowGraphPidPresets(false) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("Done", style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold))
+                    }
+                } else {
+                    Text(
+                        "GRAPHING ${selectedList.size} PIDs",
+                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp, vertical = 1.dp),
+                        style = FtdHudTileLabel.copy(color = FtdGray400, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp),
+                    )
+                    TextButton(
+                        onClick = { onSetShowGraphPidPresets(true) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("+ Add PIDs", style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold))
+                    }
+                }
+                // Fullscreen toggle — collapses the surrounding control bar and
+                // Analyze CTA so the chart can use the full screen height.
+                IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen graph",
+                        tint = FtdOrange,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (showGraphPidPresets) {
+                GraphPidFilterRow(
+                    visiblePidKeys = visiblePidKeys,
+                    selectedPids = selectedPids,
+                    onTogglePid = onTogglePid,
                 )
+            }
+        }
+        // Selected-PID summary chips. Hidden by default — shows only when the user
+        // is in "Add PIDs" mode so the per-PID chart cards (each with its own × button)
+        // are the primary remove affordance during normal viewing.
+        if (showGraphPidPresets && selectedList.isNotEmpty()) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                selectedList.forEach { pid ->
+                    val pidColor = colorForPid(pid.key)
+                    Surface(
+                        onClick = { onTogglePid(pid.key) },
+                        shape = RoundedCornerShape(4.dp),
+                        color = pidColor.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, pidColor),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Canvas(Modifier.size(8.dp)) {
+                                drawCircle(color = pidColor, radius = size.minDimension / 2)
+                            }
+                            Text(
+                                pid.label,
+                                style = FtdHudTileLabel.copy(color = pidColor, fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                            )
+                            Text(
+                                "tap to remove",
+                                style = FtdHudTileLabel.copy(color = FtdGray400),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
 
         HorizontalDivider(color = FtdBorder)
+
+        val cardExpanded = remember { mutableStateMapOf<String, Boolean>() }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1850,6 +2421,7 @@ private fun PidGraphView(
                 } else {
                     FtdCardBg
                 }
+                val expanded = cardExpanded.getOrPut(pid.key) { true }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = chartContainer),
@@ -1899,23 +2471,66 @@ private fun PidGraphView(
                                     )
                                 }
                             }
+                            // Collapse / expand chevron
+                            IconButton(
+                                onClick = { cardExpanded[pid.key] = !expanded },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = if (expanded) "Collapse" else "Expand",
+                                    tint = FtdGray400,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            // Remove button
+                            IconButton(
+                                onClick = { onTogglePid(pid.key) },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Remove ${pid.label} from graph",
+                                    tint = FtdGray400,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
-                        FtdLineChart(
-                            series = listOf(pidChartSeries(pid, history, unitSystem, color)),
-                            chartHeight = 140.dp,
-                            showStats = true,
-                            timestamps = history.map { it.timestamp },
-                        )
+                        AnimatedVisibility(visible = expanded) {
+                            Column {
+                                Spacer(Modifier.height(6.dp))
+                                val unitSystem = com.fullthrottlediag.app.core.units.LocalUnitSystem.current
+                                FtdLineChart(
+                                    series = listOf(pidChartSeries(pid, history, unitSystem, color)),
+                                    chartHeight = 140.dp,
+                                    showStats = true,
+                                    timestamps = history.map { it.timestamp },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         }
-    } // end LazyColumn
     } // end Column
+    // Floating stale-stream pill — does not shift layout
+    if (liveStreamStale) {
+        Surface(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = FtdAmber.copy(alpha = 0.9f),
+        ) {
+            Text(
+                "\u23F8 Paused",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                style = FtdHudTileLabel.copy(color = FtdGray950, fontWeight = FontWeight.Bold),
+            )
+        }
+    }
+    } // end Box
+} // end PidGraphView
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -2007,7 +2622,7 @@ private fun DtcSuggestionBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "DTC suggests ${suggestedGroup.label}",
+                "Active DTC \u2014 tap to load ${suggestedGroup.label} sensors",
                 style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold),
                 modifier = Modifier.weight(1f),
             )
@@ -2022,81 +2637,82 @@ private fun DtcSuggestionBanner(
 // ─── Graph group chip row (Phase 1 grouping UI) ──────────────────────────────
 
 @Composable
-private fun GraphGroupChipRow(
-    activeGroup: PidGroup,
-    onSelectGroup: (String) -> Unit,
+private fun GraphPidFilterRow(
+    visiblePidKeys: Set<String>,
+    selectedPids: Set<String>,
+    onTogglePid: (String) -> Unit,
 ) {
-    @OptIn(ExperimentalLayoutApi::class)
-    FlowRow(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 1.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 2.dp, vertical = 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        PidGroups.ALL.forEach { group ->
-            val isActive = group.key == activeGroup.key
-            val baseColor = colorForGroupCategory(group.category)
-            val tint = if (group.requiresOemData) baseColor.copy(alpha = 0.45f) else baseColor
-            Surface(
-                onClick = { onSelectGroup(group.key) },
-                shape = RoundedCornerShape(4.dp),
-                color = if (isActive) tint.copy(alpha = 0.18f) else Color.Transparent,
-                border = BorderStroke(1.dp, if (isActive) tint else tint.copy(alpha = 0.4f)),
+        PidCategory.values().sortedBy { it.order }.forEach { category ->
+            val pids = pidsInCategory(category).filter { it.key in visiblePidKeys }
+            if (pids.isEmpty()) return@forEach
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        group.label,
-                        style = FtdHudTileLabel.copy(
-                            color = if (isActive) tint else tint.copy(alpha = 0.85f),
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                    )
-                    if (group.requiresOemData) {
-                        Text(
-                            "OEM",
-                            style = FtdHudTileLabel.copy(
-                                color = FtdAmber.copy(alpha = 0.8f),
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
+                Text(
+                    "${category.label.uppercase()}:",
+                    style = FtdHudTileLabel.copy(
+                        color = colorForPidCategory(category).copy(alpha = 0.85f),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.8.sp,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                pids.forEach { pid ->
+                    val isActive = pid.key in selectedPids
+                    val tint = colorForPid(pid.key)
+                    Surface(
+                        onClick = { onTogglePid(pid.key) },
+                        shape = RoundedCornerShape(3.dp),
+                        color = if (isActive) tint.copy(alpha = 0.22f) else Color.Transparent,
+                        border = BorderStroke(1.dp, if (isActive) tint else tint.copy(alpha = 0.4f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                pid.label,
+                                style = FtdHudTileLabel.copy(
+                                    color = if (isActive) tint else tint.copy(alpha = 0.85f),
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 9.sp,
+                                    lineHeight = 10.sp,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
         }
     }
-    if (activeGroup.description.isNotBlank()) {
-        Text(
-            activeGroup.description,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
-            style = FtdHudTileLabel.copy(color = FtdGray400, lineHeight = 11.sp),
-            maxLines = 2,
-        )
-    }
-    if (activeGroup.requiresOemData) {
-        Text(
-            "Some PIDs in this group require OEM-enhanced data (Phase 4) — chart may be sparse.",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
-            style = FtdHudTileLabel.copy(color = FtdAmber.copy(alpha = 0.85f), lineHeight = 11.sp),
-            maxLines = 2,
-        )
-    }
     HorizontalDivider(color = FtdBorder.copy(alpha = 0.5f))
 }
 
-private fun colorForGroupCategory(category: GroupCategory): Color = when (category) {
-    GroupCategory.Fuel -> Color(0xFFF59E0B)
-    GroupCategory.Air -> Color(0xFF06B6D4)
-    GroupCategory.Combustion -> Color(0xFFEF4444)
-    GroupCategory.Electrical -> Color(0xFFEAB308)
-    GroupCategory.Mechanical -> Color(0xFF8B5CF6)
-    GroupCategory.Emissions -> Color(0xFF22C55E)
-    GroupCategory.Triage -> Color(0xFFFB923C)
+private fun colorForPidCategory(category: PidCategory): Color = when (category) {
+    PidCategory.Engine -> Color(0xFF31D8F0)
+    PidCategory.Fuel, PidCategory.FuelTrims -> Color(0xFFF59E0B)
+    PidCategory.Oxygen -> Color(0xFF8B5CF6)
+    PidCategory.Air, PidCategory.Turbo -> Color(0xFF06B6D4)
+    PidCategory.Pedal -> Color(0xFFFB923C)
+    PidCategory.Emissions, PidCategory.Catalyst -> Color(0xFF22C55E)
+    PidCategory.Torque -> Color(0xFF8B5CF6)
+    PidCategory.Electrical -> Color(0xFFEAB308)
+    PidCategory.Runtime -> FtdGray400
+    PidCategory.Hybrid -> Color(0xFF14B8A6)
+    PidCategory.OemEnhanced -> FtdAmber
 }
 
 // ─── Shared components ───────────────────────────────────────────────────────
@@ -2169,6 +2785,148 @@ private fun DtcBadgeRow(codes: List<String>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun PidCoverageSheet(
+    vehicleLabel: String,
+    supportedPidKeys: Set<String>,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val summary = remember(supportedPidKeys) { buildPidCoverageSummary(supportedPidKeys) }
+    val labelsByKey = remember { ALL_PIDS.associateBy { it.key } }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FtdGray950,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "PID Coverage",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = FtdGray100,
+                        ),
+                    )
+                    Text(
+                        "$vehicleLabel · ${summary.observedKeys.size} active / ${summary.expectedKeys.size} expected baseline",
+                        style = MaterialTheme.typography.bodySmall.copy(color = FtdGray400),
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = FtdGray100)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = FtdInfo.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, FtdInfo.copy(alpha = 0.35f)),
+            ) {
+                Text(
+                    "Expected is a conservative standard OBD-II baseline for a 2014 gas F-150. " +
+                        "Ford enhanced Mode 22 PIDs only appear when this build has a matching OEM provider.",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                CoverageStat("ACTIVE", summary.observedKeys.size.toString(), FtdSuccess, Modifier.weight(1f))
+                CoverageStat("MISSING", summary.missingExpectedKeys.size.toString(), FtdAmber, Modifier.weight(1f))
+                CoverageStat("EXTRA", summary.extraObservedKeys.size.toString(), FtdInfo, Modifier.weight(1f))
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = FtdBorder)
+            Spacer(Modifier.height(8.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CoverageKeySection(
+                    title = "Missing from expected baseline",
+                    keys = summary.missingExpectedKeys,
+                    labelsByKey = labelsByKey,
+                    emptyText = "No expected baseline PIDs are missing.",
+                )
+                CoverageKeySection(
+                    title = "Active PIDs outside baseline",
+                    keys = summary.extraObservedKeys,
+                    labelsByKey = labelsByKey,
+                    emptyText = "No extra active PIDs yet.",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverageStat(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = color.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, style = MaterialTheme.typography.titleLarge.copy(color = FtdGray100, fontWeight = FontWeight.Bold))
+            Text(label, style = FtdHudTileLabel.copy(color = color, fontWeight = FontWeight.Bold))
+        }
+    }
+}
+
+@Composable
+private fun CoverageKeySection(
+    title: String,
+    keys: Set<String>,
+    labelsByKey: Map<String, PidDescriptor>,
+    emptyText: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            title.uppercase(),
+            style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
+        )
+        if (keys.isEmpty()) {
+            Text(emptyText, style = MaterialTheme.typography.bodySmall.copy(color = FtdGray400))
+        } else {
+            keys.sorted().forEach { key ->
+                val pid = labelsByKey[key]
+                Text(
+                    pid?.let { "${it.label}  ·  ${it.unit}" } ?: key,
+                    style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100, fontFamily = FontFamily.Monospace),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun ManagePidsSheet(
     visiblePidKeys: Set<String>,
     onDismiss: () -> Unit,
@@ -2176,6 +2934,8 @@ private fun ManagePidsSheet(
     onToggleCategory: (PidCategory) -> Unit,
     onReset: () -> Unit,
     onShowAll: () -> Unit,
+    showGraphPidPresets: Boolean,
+    onSetShowGraphPidPresets: (Boolean) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
@@ -2232,6 +2992,45 @@ private fun ManagePidsSheet(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodySmall.copy(color = FtdGray100),
                 )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = FtdCardBg,
+                border = BorderStroke(1.dp, FtdBorder),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Grouped PID presets in graph",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = FtdGray100,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                        Text(
+                            "Hide the category preset rows when you want the graph tighter.",
+                            style = MaterialTheme.typography.labelSmall.copy(color = FtdGray400),
+                        )
+                    }
+                    Switch(
+                        checked = showGraphPidPresets,
+                        onCheckedChange = onSetShowGraphPidPresets,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = FtdGray950,
+                            checkedTrackColor = FtdOrange,
+                            uncheckedThumbColor = FtdGray400,
+                            uncheckedTrackColor = FtdGray800,
+                            uncheckedBorderColor = FtdBorder,
+                        ),
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -2480,6 +3279,197 @@ private fun AlertBanner(
                 onClick = onDismiss,
                 modifier = Modifier.padding(start = 8.dp),
             ) { Text("OK", style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+}
+
+// ─── PID Audit Panel ─────────────────────────────────────────────────────────
+
+@Composable
+private fun PidAuditPanel(
+    pidAudit: Map<String, PidAuditEntry>,
+    selectedPids: Set<String>,
+    modifier: Modifier = Modifier,
+) {
+    val sortedEntries = remember(pidAudit) {
+        pidAudit.values
+            .sortedWith(
+                compareByDescending<PidAuditEntry> { it.failCount.toFloat() / (it.requestCount.coerceAtLeast(1)) }
+                    .thenByDescending { it.requestCount }
+            )
+    }
+
+    if (sortedEntries.isEmpty()) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                "No PID data yet — waiting for frames…",
+                style = MaterialTheme.typography.bodyMedium.copy(color = FtdGray400),
+            )
+        }
+        return
+    }
+
+    val ecuSupportedCount = sortedEntries.count { it.expectedStatus == PidExpectedStatus.Expected }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        item {
+            Column {
+                Text(
+                    "PID AUDIT — ${sortedEntries.size} PIDs tracked",
+                    style = FtdHudTileLabel.copy(color = FtdAmber, fontWeight = FontWeight.Bold),
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+                Text(
+                    "$ecuSupportedCount of ${sortedEntries.size} PIDs declared by ECU",
+                    style = FtdHudTileLabel.copy(color = FtdGray400, fontSize = 10.sp),
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+        }
+        items(sortedEntries, key = { it.pidKey }) { entry ->
+            PidAuditRow(entry = entry, isSelected = entry.pidKey in selectedPids)
+        }
+    }
+}
+
+@Composable
+private fun PidAuditRow(
+    entry: PidAuditEntry,
+    isSelected: Boolean,
+) {
+    val statusColor = when (entry.status) {
+        PidAuditStatus.Responding -> FtdSuccess
+        PidAuditStatus.NoData -> FtdWarning
+        PidAuditStatus.Unsupported -> FtdGray400
+        PidAuditStatus.Waiting -> FtdAmber
+    }
+    val failRate = if (entry.requestCount > 0) {
+        "%.0f%%".format(entry.failCount * 100f / entry.requestCount)
+    } else "—"
+
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, if (isSelected) FtdCyan else FtdBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Canvas(modifier = Modifier.size(8.dp)) {
+                        drawCircle(color = statusColor)
+                    }
+                    Text(
+                        entry.pidKey,
+                        style = FtdHudTileLabel.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = FtdGray100,
+                        ),
+                    )
+                    if (entry.pidHex != null) {
+                        Text(
+                            "0x${entry.pidHex}",
+                            style = FtdHudTileLabel.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = FtdGray400,
+                            ),
+                        )
+                    }
+                }
+                Text(
+                    entry.status.name,
+                    style = FtdHudTileLabel.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor,
+                    ),
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Req: ${entry.requestCount}  OK: ${entry.successCount}  Fail: ${entry.failCount}  ($failRate)",
+                    style = FtdHudTileLabel.copy(
+                        fontFamily = FontFamily.Monospace,
+                        color = FtdGray400,
+                        fontSize = 10.sp,
+                    ),
+                )
+                Text(
+                    entry.lastValue?.let { "%.2f".format(it) } ?: "—",
+                    style = FtdHudTileLabel.copy(
+                        fontFamily = FontFamily.Monospace,
+                        color = if (entry.lastValue != null) FtdGray100 else FtdGray400,
+                        fontSize = 10.sp,
+                    ),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (entry.category != null) {
+                    Surface(
+                        shape = RoundedCornerShape(3.dp),
+                        color = colorForPidCategory(entry.category).copy(alpha = 0.2f),
+                    ) {
+                        Text(
+                            entry.category.label,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            style = FtdHudTileLabel.copy(
+                                color = colorForPidCategory(entry.category),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                }
+                val (expLabel, expColor) = when (entry.expectedStatus) {
+                    PidExpectedStatus.Expected -> "ECU-supported" to FtdSuccess
+                    PidExpectedStatus.NotEquipped -> "Not equipped" to FtdGray400
+                    PidExpectedStatus.OemOnly -> "OEM/enhanced" to FtdAmber
+                    PidExpectedStatus.Unknown -> "Unknown" to FtdGray400
+                }
+                Text(
+                    expLabel,
+                    style = FtdHudTileLabel.copy(color = expColor, fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                )
+            }
+
+            if (entry.notDisplayedReason != PidNotDisplayedReason.None) {
+                val reasonText = when (entry.notDisplayedReason) {
+                    PidNotDisplayedReason.NotSelected -> "Not selected"
+                    PidNotDisplayedReason.Unsupported -> "Unsupported by ECU"
+                    PidNotDisplayedReason.NoResponse -> "No response from ECU"
+                    PidNotDisplayedReason.Regressed -> "Was responding, now null"
+                    PidNotDisplayedReason.OemOnly -> "OEM/enhanced — no generic response expected"
+                    PidNotDisplayedReason.None -> ""
+                }
+                Text(
+                    "Not shown: $reasonText",
+                    style = FtdHudTileLabel.copy(
+                        color = FtdAmber,
+                        fontSize = 10.sp,
+                    ),
+                )
+            }
         }
     }
 }

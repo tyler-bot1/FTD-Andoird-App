@@ -21,6 +21,9 @@
     <!-- Bluetooth is strongly recommended but not strictly required (app can run without adapter) -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
+    <!-- USB host mode for USB OTG OBD-II adapters (CH340, CP210x, FTDI, PL2303) -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
     <application
         android:name=".FtdApplication"
         android:allowBackup="false"
@@ -35,12 +38,20 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize"
+            android:windowSoftInputMode="adjustResize|stateVisible"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Wake the app when a known USB serial adapter is plugged in -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
         </activity>
 
         <provider

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cable
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AssistChip
@@ -52,6 +54,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,8 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fullthrottlediag.app.core.bt.DtcReadResult
-import com.fullthrottlediag.app.core.bt.ObdFrame
 import com.fullthrottlediag.app.core.bt.ObdBluetoothService
+import com.fullthrottlediag.app.core.dtc.DtcDescriptions
 import com.fullthrottlediag.app.core.model.DtcLookupResult
 import com.fullthrottlediag.app.core.telemetry.TrackScreen
 import com.fullthrottlediag.app.ui.components.FtdMarkdown
@@ -125,6 +130,7 @@ private val MODULE_COLORS = mapOf(
 @Composable
 fun DtcScreen(
     onOpenLiveData: () -> Unit,
+    onBack: (() -> Unit)? = null,
     viewModel: DtcViewModel = hiltViewModel(),
 ) {
     TrackScreen("dtc")
@@ -132,25 +138,54 @@ fun DtcScreen(
     val uiState by viewModel.result.collectAsState()
     val btState by viewModel.bluetoothState.collectAsState()
     val dtcFromVehicle by viewModel.dtcReadResult.collectAsState()
+    val freezeFrameData by viewModel.freezeFrameData.collectAsState()
+    val clearStatus by viewModel.clearStatus.collectAsState()
+    val identifiedVehicle by viewModel.identifiedVehicle.collectAsState()
     val focusManager = LocalFocusManager.current
     val connected = btState == ObdBluetoothService.BtState.Connected ||
         btState == ObdBluetoothService.BtState.Handshaking
 
     var expandedCode by remember { mutableStateOf<String?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(clearStatus) {
+        when (val s = clearStatus) {
+            is ClearDtcStatus.Success -> {
+                snackbarHostState.showSnackbar("DTCs cleared. Permanent codes (Mode 0A) may remain.")
+                viewModel.acknowledgeClearStatus()
+            }
+            is ClearDtcStatus.Error -> {
+                snackbarHostState.showSnackbar("Clear failed: ${s.message}")
+                viewModel.acknowledgeClearStatus()
+            }
+            else -> {}
+        }
+    }
+
+    LaunchedEffect(Unit) { viewModel.refreshDtcs() }
 
     var selectedModule by remember { mutableStateOf<String?>(null) }
-    var showModuleSheet by remember { mutableStateOf(true) }
+    // Module-filter sheet is OFF by default. The tech opens it explicitly via the
+    // top-bar tune icon — popping it on every screen entry was confusing because
+    // it implies you have to pick a module before scanning, which you don't.
+    var showModuleSheet by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetScope = rememberCoroutineScope()
 
     val groupedAll = remember(dtcFromVehicle) {
+        // "ACTIVE" = Mode 03 (stored) — currently set in the ECU right now.
+        // OBD-II calls these "stored" internally, but technicians read that as
+        // "ancient history" when actually they are the live faults.
         val entries = mutableListOf<DtcEntry>()
-        dtcFromVehicle.stored.forEach { entries.add(DtcEntry(it, "STORED", FtdError)) }
+        dtcFromVehicle.stored.forEach { entries.add(DtcEntry(it, "ACTIVE", FtdError)) }
         dtcFromVehicle.pending.forEach { entries.add(DtcEntry(it, "PENDING", FtdWarning)) }
         dtcFromVehicle.permanent.forEach { entries.add(DtcEntry(it, "PERMANENT", FtdError)) }
         entries.groupBy { classifyModule(it.code) }
             .toSortedMap(compareBy { listOf("Powertrain", "Body", "Chassis", "Network", "Other").indexOf(it) })
     }
+
+    val historicalState by viewModel.historicalCodes.collectAsState()
 
     val allEntries = remember(groupedAll, selectedModule) {
         if (selectedModule == null) groupedAll
@@ -159,12 +194,33 @@ fun DtcScreen(
 
     Scaffold(
         containerColor = Color.Transparent,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            // Re-read on identifiedVehicle change so the title flips from
+            // "FAULT CODE ANALYSIS" → "2018 Toyota Camry" the moment the
+            // workflow manager publishes the VIN-decoded vehicle.
+            val vehicleHeader = remember(identifiedVehicle) {
+                viewModel.vehicleLabel.takeIf { it.isNotBlank() }
+            }
             TopAppBar(
                 title = {
                     Column {
                         Text("Codes", fontWeight = FontWeight.Bold, color = FtdGray100)
-                        Text("FAULT CODE ANALYSIS", style = FtdHudTileLabel.copy(color = FtdGray400))
+                        Text(
+                            vehicleHeader ?: "FAULT CODE ANALYSIS",
+                            style = FtdHudTileLabel.copy(color = FtdGray400),
+                        )
+                    }
+                },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = FtdGray100,
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -222,6 +278,17 @@ fun DtcScreen(
                 )
             }
 
+            if (totalCodes > 0) {
+                item(key = "tap_hint") {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Tap any code for full details, freeze frame, and AI analysis.",
+                        style = FtdHudTileLabel.copy(color = FtdGray400),
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+
             allEntries.forEach { (module, entries) ->
                 item(key = "module_header_$module") {
                     Spacer(Modifier.height(12.dp))
@@ -238,9 +305,40 @@ fun DtcScreen(
                         categoryColor = entry.typeColor,
                         isExpanded = expandedCode == entry.code,
                         uiState = if (expandedCode == entry.code) uiState else null,
-                        freezeFrame = if (expandedCode == entry.code) dtcFromVehicle.freezeFrame else null,
+                        freezeFrameMap = if (expandedCode == entry.code) freezeFrameData else null,
                         onTap = {
                             expandedCode = if (expandedCode == entry.code) null else entry.code
+                            viewModel.lookupCode(entry.code)
+                            viewModel.loadFreezeFrame()
+                        },
+                    )
+                }
+            }
+
+            // Previously Seen (historical) — codes that showed up in past sessions for
+            // this VIN but are NOT in the current ECU read. Matters for intermittent
+            // faults and for spotting "was this car ever flagged before?".
+            val historical = historicalState.codes
+            val selectedModuleSnapshot = selectedModule
+            val historicalFiltered = if (selectedModuleSnapshot == null) {
+                historical
+            } else {
+                historical.filter { classifyModule(it.code) == selectedModuleSnapshot }
+            }
+
+            if (historicalFiltered.isNotEmpty()) {
+                item(key = "historical_header") {
+                    Spacer(Modifier.height(20.dp))
+                    HistoricalSectionHeader(count = historicalFiltered.size)
+                }
+                items(historicalFiltered, key = { "hist_${it.code}" }) { entry ->
+                    HistoricalDtcCard(
+                        entry = entry,
+                        isExpanded = expandedCode == "hist_${entry.code}",
+                        uiState = if (expandedCode == "hist_${entry.code}") uiState else null,
+                        onTap = {
+                            val key = "hist_${entry.code}"
+                            expandedCode = if (expandedCode == key) null else key
                             viewModel.lookupCode(entry.code)
                         },
                     )
@@ -273,22 +371,52 @@ fun DtcScreen(
                 }
             }
 
-            // Clear Codes placeholder
-            if (totalCodes > 0) {
+            // Clear Codes (Mode 04) — only enabled when actually connected AND
+            // there is something to clear (stored or pending DTCs). Permanent
+            // codes (Mode 0A) cannot be cleared by Mode 04 anyway, so an empty
+            // stored+pending list means there's nothing for this button to do.
+            // We still RENDER the button on a clean scan so the action stays
+            // discoverable, but it's visibly disabled (greyed out).
+            if (connected) {
                 item {
                     Spacer(Modifier.height(12.dp))
+                    val isRunning = clearStatus is ClearDtcStatus.Running
+                    val hasClearable = dtcFromVehicle.stored.isNotEmpty() ||
+                        dtcFromVehicle.pending.isNotEmpty()
+                    val canClick = hasClearable && !isRunning
+                    val tint = if (canClick) FtdError else FtdGray400
                     OutlinedButton(
-                        onClick = { },
-                        enabled = false,
+                        onClick = { showClearConfirm = true },
+                        enabled = canClick,
                         modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, FtdBorder),
+                        border = BorderStroke(1.dp, tint.copy(alpha = if (canClick) 0.6f else 0.3f)),
                     ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = FtdGray400, modifier = Modifier.size(18.dp))
+                        if (isRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = tint,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.DeleteSweep,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Spacer(Modifier.width(6.dp))
-                        Text("Clear Codes", color = FtdGray400)
+                        Text(
+                            when {
+                                isRunning -> "Clearing\u2026"
+                                !hasClearable -> "No Codes to Clear"
+                                else -> "Clear Codes"
+                            },
+                            color = tint,
+                        )
                     }
                     Text(
-                        "Clear codes requires adapter support (coming soon)",
+                        "Sends OBD-II Mode 04. Permanent codes (Mode 0A) won't clear until the ECU re-runs its monitor.",
                         style = FtdHudTileLabel.copy(color = FtdGray400),
                         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                     )
@@ -375,6 +503,43 @@ fun DtcScreen(
                 Spacer(Modifier.height(32.dp))
             }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear DTCs?") },
+            text = {
+                Column {
+                    Text(
+                        "This sends Mode 04 to the ECU and erases stored codes, " +
+                            "freeze frame data, and readiness monitor history."
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Only do this AFTER the underlying fault has been repaired \u2014 " +
+                            "otherwise the code will return as soon as the monitor re-runs.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = FtdAmber),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearCodes()
+                }) {
+                    Text("Clear", color = FtdError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            containerColor = FtdGray950,
+            titleContentColor = FtdGray100,
+            textContentColor = FtdGray400,
+        )
     }
 
     if (showModuleSheet) {
@@ -615,11 +780,16 @@ private fun DtcSummaryHeader(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    DtcCountItem("STORED", stored, if (stored > 0) FtdError else FtdSuccess)
+                    DtcCountItem("ACTIVE", stored, if (stored > 0) FtdError else FtdSuccess)
                     DtcCountItem("PENDING", pending, if (pending > 0) FtdWarning else FtdSuccess)
                     DtcCountItem("PERMANENT", permanent, if (permanent > 0) FtdError else FtdSuccess)
                     DtcCountItem("TOTAL", total, if (total > 0) FtdError else FtdSuccess)
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Currently set in the ECU right now.",
+                    style = FtdHudTileLabel.copy(color = FtdGray400),
+                )
             }
         }
     }
@@ -702,13 +872,171 @@ private fun ModuleGroupHeader(module: String, count: Int, color: Color) {
 }
 
 @Composable
+private fun HistoricalSectionHeader(count: Int) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Filled.BugReport,
+                    contentDescription = null,
+                    tint = FtdGray400,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    "PREVIOUSLY SEEN",
+                    style = FtdHudTileLabel.copy(
+                        color = FtdGray400,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                    ),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = FtdGray400.copy(alpha = 0.12f),
+            ) {
+                Text(
+                    "$count",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = FtdHudTileLabel.copy(color = FtdGray400, fontWeight = FontWeight.Medium),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Codes seen in prior scans of this VIN that are not currently set in the ECU.",
+            style = FtdHudTileLabel.copy(color = FtdGray400),
+        )
+    }
+}
+
+@Composable
+private fun HistoricalDtcCard(
+    entry: HistoricalDtc,
+    isExpanded: Boolean,
+    uiState: DtcUiState?,
+    onTap: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = FtdCardBg),
+        border = BorderStroke(1.dp, if (isExpanded) FtdOrange.copy(alpha = 0.5f) else FtdBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .clickable(onClick = onTap)
+                .padding(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        entry.code,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = FtdGray100,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = FtdGray400.copy(alpha = 0.12f),
+                    ) {
+                        Text(
+                            "HISTORICAL",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = FtdHudTileLabel.copy(color = FtdGray400, fontWeight = FontWeight.Bold),
+                        )
+                    }
+                }
+                Icon(
+                    if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = FtdGray400,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            if (!isExpanded) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    DtcDescriptions.describe(entry.code),
+                    style = MaterialTheme.typography.bodyMedium.copy(color = FtdGray100),
+                    maxLines = 2,
+                )
+            }
+
+            entry.lastSeenAt?.let { ts ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Last seen: ${formatShortTimestamp(ts)}",
+                    style = FtdHudTileLabel.copy(color = FtdGray400),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    HorizontalDivider(color = FtdBorder)
+                    Spacer(Modifier.height(8.dp))
+                    when (uiState) {
+                        is DtcUiState.Loading -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally),
+                                color = FtdOrange,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                        is DtcUiState.Found -> DtcDetailInline(uiState.result, freezeFrameMap = null)
+                        is DtcUiState.Error -> Text(
+                            uiState.message,
+                            style = MaterialTheme.typography.bodySmall.copy(color = FtdError),
+                        )
+                        else -> {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatShortTimestamp(iso: String): String {
+    // ISO-8601 input like "2025-04-18T16:03:22Z" — show just the date portion.
+    // Best-effort: if parsing fails, fall back to the raw string.
+    return try {
+        iso.substringBefore('T').ifBlank { iso }
+    } catch (_: Exception) {
+        iso
+    }
+}
+
+@Composable
 private fun DtcCodeCard(
     code: String,
     category: String,
     categoryColor: Color,
     isExpanded: Boolean,
     uiState: DtcUiState?,
-    freezeFrame: ObdFrame? = null,
+    freezeFrameMap: Map<String, Double>? = null,
     onTap: () -> Unit,
 ) {
     Card(
@@ -753,10 +1081,28 @@ private fun DtcCodeCard(
                     }
                 }
                 Icon(
-                    if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = FtdGray400,
+                    if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse details" else "Tap for details",
+                    tint = FtdOrange,
                     modifier = Modifier.size(20.dp),
+                )
+            }
+
+            // Always show a one-line description on the collapsed card so the
+            // technician doesn't have to tap-and-wait to know what each code
+            // means. We prefer the API's description (richer wording) when the
+            // card has been expanded once and cached, otherwise we fall back
+            // to the offline static lookup. Either way the user sees real text
+            // immediately — never "Tap for description" or a loading spinner.
+            if (!isExpanded) {
+                val cachedDescription = (uiState as? DtcUiState.Found)
+                    ?.result?.description?.takeUnless { it.isNullOrBlank() }
+                val description = cachedDescription ?: DtcDescriptions.describe(code)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium.copy(color = FtdGray100),
+                    maxLines = 2,
                 )
             }
 
@@ -778,7 +1124,7 @@ private fun DtcCodeCard(
                             )
                         }
                         is DtcUiState.Found -> {
-                            DtcDetailInline(uiState.result, freezeFrame)
+                            DtcDetailInline(uiState.result, freezeFrameMap)
                         }
                         is DtcUiState.Error -> {
                             Text(
@@ -795,7 +1141,7 @@ private fun DtcCodeCard(
 }
 
 @Composable
-private fun DtcDetailInline(result: DtcLookupResult, freezeFrame: ObdFrame? = null) {
+private fun DtcDetailInline(result: DtcLookupResult, freezeFrameMap: Map<String, Double>? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         result.severity?.let { sev ->
             val (sevColor, sevBg) = when (sev.lowercase()) {
@@ -812,9 +1158,9 @@ private fun DtcDetailInline(result: DtcLookupResult, freezeFrame: ObdFrame? = nu
             }
         }
 
-        if (!result.description.isNullOrBlank()) {
-            Text(result.description, style = MaterialTheme.typography.bodyMedium.copy(color = FtdGray100))
-        }
+        val description = result.description?.takeIf { it.isNotBlank() }
+            ?: DtcDescriptions.describe(result.code)
+        Text(description, style = MaterialTheme.typography.bodyMedium.copy(color = FtdGray100))
 
         if (result.possibleCauses.isNotEmpty()) {
             Text(
@@ -826,13 +1172,13 @@ private fun DtcDetailInline(result: DtcLookupResult, freezeFrame: ObdFrame? = nu
             }
         }
 
-        if (freezeFrame != null) {
+        if (!freezeFrameMap.isNullOrEmpty()) {
             Spacer(Modifier.height(2.dp))
             Text(
                 "FREEZE FRAME DATA",
                 style = FtdHudTileLabel.copy(color = FtdInfo, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp),
             )
-            FreezeFrameGrid(freezeFrame)
+            FreezeFrameMapGrid(freezeFrameMap)
         }
 
         if (!result.aiAnalysis.isNullOrBlank()) {
@@ -853,27 +1199,41 @@ private fun DtcDetailInline(result: DtcLookupResult, freezeFrame: ObdFrame? = nu
     }
 }
 
+private val FREEZE_FRAME_LABELS = mapOf(
+    "rpm" to "RPM", "speed" to "Speed", "coolant_temp" to "Coolant",
+    "intake_temp" to "Intake", "throttle" to "Throttle", "engine_load" to "Load",
+    "maf" to "MAF", "stft_bank1" to "STFT B1", "ltft_bank1" to "LTFT B1",
+    "stft_bank2" to "STFT B2", "ltft_bank2" to "LTFT B2",
+    "voltage" to "Voltage", "timing" to "Timing", "fuel_rail_abs" to "Fuel Rail",
+    "boost_actual" to "Boost", "abs_load" to "Abs Load", "o2_b1s1" to "O2 B1S1",
+    "fuel_pressure_gauge" to "Fuel Prs", "map" to "MAP", "barometric" to "Baro",
+)
+
+private fun formatFreezeValue(key: String, value: Double): String = when {
+    key == "rpm" -> "%.0f".format(value)
+    key.contains("temp") -> "%.0f\u00B0C".format(value)
+    key.contains("trim") || key == "throttle" || key.contains("load") -> "%.1f%%".format(value)
+    key == "speed" -> "%.0f km/h".format(value)
+    key == "maf" -> "%.2f g/s".format(value)
+    key.contains("voltage") || key.contains("o2_") -> "%.2f V".format(value)
+    key == "timing" -> "%.1f\u00B0".format(value)
+    key.contains("pressure") || key == "map" || key == "barometric" ||
+        key.contains("fuel_rail") || key.contains("boost") -> "%.0f kPa".format(value)
+    else -> "%.1f".format(value)
+}
+
 @Composable
-private fun FreezeFrameGrid(frame: ObdFrame) {
-    val items = buildList {
-        frame.rpm?.let { add("RPM" to "%.0f".format(it)) }
-        frame.speed?.let { add("Speed" to "%.0f km/h".format(it)) }
-        frame.coolantTemp?.let { add("Coolant" to "%.0f\u00B0C".format(it)) }
-        frame.intakeTemp?.let { add("Intake" to "%.0f\u00B0C".format(it)) }
-        frame.throttlePos?.let { add("Throttle" to "%.1f%%".format(it)) }
-        frame.engineLoad?.let { add("Load" to "%.1f%%".format(it)) }
-        frame.mafRate?.let { add("MAF" to "%.2f g/s".format(it)) }
-        frame.fuelTrim?.let { add("STFT B1" to "%.1f%%".format(it)) }
-        frame.ltftBank1?.let { add("LTFT B1" to "%.1f%%".format(it)) }
-        frame.voltage?.let { add("Voltage" to "%.1f V".format(it)) }
-        frame.timingAdvance?.let { add("Timing" to "%.1f\u00B0".format(it)) }
-    }
-    if (items.isEmpty()) {
+private fun FreezeFrameMapGrid(data: Map<String, Double>) {
+    if (data.isEmpty()) {
         Text(
             "No freeze frame data available",
             style = MaterialTheme.typography.bodySmall.copy(color = FtdGray400),
         )
         return
+    }
+    val items = data.map { (key, value) ->
+        val label = FREEZE_FRAME_LABELS[key] ?: key.replace("_", " ").replaceFirstChar { it.uppercase() }
+        label to formatFreezeValue(key, value)
     }
     val rows = items.chunked(3)
     rows.forEach { row ->

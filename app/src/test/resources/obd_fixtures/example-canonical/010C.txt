@@ -1,0 +1,5 @@
+# Captured: synthetic example
+# vehicle=spec-canonical
+# Engine: idle, 729 RPM (((0x0B*256)+0x64)/4)
+# Adapter: any ELM327
+410C0B64

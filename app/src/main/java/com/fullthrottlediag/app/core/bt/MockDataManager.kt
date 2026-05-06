@@ -37,7 +37,12 @@ class MockDataManager @Inject constructor(
     val isEnabled: Boolean get() = _isMockEnabled.value
 
     init {
-        MockObdConfig.runtimeOverride = _isMockEnabled.value
+        if (!BuildConfig.MOCK_OBD) {
+            MockObdConfig.runtimeOverride = false
+            _isMockEnabled.value = false
+        } else {
+            MockObdConfig.runtimeOverride = _isMockEnabled.value
+        }
         MockObdFrameSource.scenario = _activeScenario.value
         Timber.tag("MockData").i(
             "MockDataManager init — enabled=${_isMockEnabled.value} scenario=${_activeScenario.value.name}"
@@ -63,7 +68,16 @@ class MockDataManager @Inject constructor(
 
     private fun readPersistedEnabled(): Boolean {
         if (!BuildConfig.DEBUG) return false
-        return prefs.getBoolean(KEY_MOCK_ENABLED, BuildConfig.MOCK_OBD)
+        val persisted = prefs.getBoolean(KEY_MOCK_ENABLED, BuildConfig.MOCK_OBD)
+        // Build config MOCK_OBD=false is the authoritative "off" signal.
+        // A persisted true here means it was left over from a previous build cycle
+        // or a session where mock was manually enabled. Clear the stale value so
+        // the next cold start also respects the build config.
+        if (persisted && !BuildConfig.MOCK_OBD) {
+            prefs.edit { remove(KEY_MOCK_ENABLED) }
+            return false
+        }
+        return persisted
     }
 
     private fun readPersistedScenario(): MockVehicleScenario {

@@ -8,10 +8,12 @@ import com.fullthrottlediag.app.core.db.dao.SessionDao
 import com.fullthrottlediag.app.core.db.entity.ReadingEntity
 import com.fullthrottlediag.app.core.db.entity.SessionEntity
 import com.fullthrottlediag.app.core.model.AddReadingRequest
+import com.fullthrottlediag.app.core.model.AddSessionNoteRequest
 import com.fullthrottlediag.app.core.model.CreateSessionRequest
 import com.fullthrottlediag.app.core.model.DiagnosticSession
 import com.fullthrottlediag.app.core.model.LlmTokenUsage
 import com.fullthrottlediag.app.core.model.OdbReading
+import com.fullthrottlediag.app.core.model.SessionNote
 import com.fullthrottlediag.app.core.model.SessionOutcomeRequest
 import com.fullthrottlediag.app.core.model.StreamAnalysisRequest
 import com.fullthrottlediag.app.core.model.StreamToken
@@ -50,6 +52,7 @@ class DiagnosticRepository @Inject constructor(
     @Named("sse") private val sseHttpClient: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val mockSessionNotes = mutableMapOf<Int, MutableList<SessionNote>>()
 
     // ── Sessions ─────────────────────────────────────────────────────────────
 
@@ -278,11 +281,56 @@ class DiagnosticRepository @Inject constructor(
                 val code = response.code()
                 val errBody = response.errorBody()?.string()?.take(200)
                 Timber.tag("API").w("POST /readings FAIL status=$code body=$errBody")
-                FtdResult.Error("Failed to add reading: $code", code = code)
+                val kind = when (code) {
+                    401, 403 -> FtdResult.Error.Kind.AUTH
+                    in 400..499 -> FtdResult.Error.Kind.CLIENT
+                    in 500..599 -> FtdResult.Error.Kind.SERVER
+                    else -> FtdResult.Error.Kind.UNKNOWN
+                }
+                FtdResult.Error("POST /readings FAIL status=$code body=$errBody", code = code, kind = kind)
             }
         } catch (e: Exception) {
             Timber.tag("API").e(e, "POST /readings EXCEPTION sessionId=$sessionId")
-            FtdResult.Error(e.message ?: "Network error")
+            val kind = when (e) {
+                is java.net.UnknownHostException, is java.io.IOException -> FtdResult.Error.Kind.NETWORK
+                else -> FtdResult.Error.Kind.UNKNOWN
+            }
+            FtdResult.Error(e.message ?: "Network error", kind = kind)
+        }
+    }
+
+    suspend fun listSessionNotes(sessionId: Int): FtdResult<List<SessionNote>> {
+        if (MockObdConfig.enabled) {
+            return FtdResult.Success(mockSessionNotes[sessionId]?.toList().orEmpty())
+        }
+        return safeApiCall(errorPrefix = "Failed to load session notes") {
+            api.listSessionNotes(sessionId)
+        }
+    }
+
+    suspend fun addSessionNote(
+        sessionId: Int,
+        request: AddSessionNoteRequest,
+    ): FtdResult<SessionNote> {
+        if (request.content.isBlank()) {
+            return FtdResult.Error("Note content is required", kind = FtdResult.Error.Kind.CLIENT)
+        }
+        if (MockObdConfig.enabled) {
+            val note = SessionNote(
+                id = (System.currentTimeMillis() % 100_000).toInt().coerceAtLeast(1),
+                sessionId = sessionId,
+                authorName = request.authorName?.takeIf { it.isNotBlank() } ?: "Technician",
+                authorColor = request.authorColor?.takeIf { it.isNotBlank() } ?: "#f97316",
+                content = request.content.trim(),
+                noteType = request.noteType,
+                createdAt = java.time.Instant.now().toString(),
+            )
+            val notes = mockSessionNotes.getOrPut(sessionId) { mutableListOf() }
+            notes.add(0, note)
+            return FtdResult.Success(note)
+        }
+        return safeApiCall(errorPrefix = "Failed to add session note") {
+            api.addSessionNote(sessionId, request.copy(content = request.content.trim()))
         }
     }
 
@@ -436,10 +484,23 @@ class DiagnosticRepository @Inject constructor(
                 FtdResult.Success(session)
             } else {
                 val code = response.code()
-                FtdResult.Error("Failed to complete session: $code", code = code)
+                val errBody = response.errorBody()?.string()?.take(200)
+                Timber.tag("API").w("POST /complete FAIL status=$code body=$errBody sessionId=$id")
+                val kind = when (code) {
+                    401, 403 -> FtdResult.Error.Kind.AUTH
+                    in 400..499 -> FtdResult.Error.Kind.CLIENT
+                    in 500..599 -> FtdResult.Error.Kind.SERVER
+                    else -> FtdResult.Error.Kind.UNKNOWN
+                }
+                FtdResult.Error("Failed to complete session: $code", code = code, kind = kind)
             }
         } catch (e: Exception) {
-            FtdResult.Error(e.message ?: "Network error")
+            Timber.tag("API").e(e, "POST /complete EXCEPTION sessionId=$id")
+            val kind = when (e) {
+                is java.net.UnknownHostException, is java.io.IOException -> FtdResult.Error.Kind.NETWORK
+                else -> FtdResult.Error.Kind.UNKNOWN
+            }
+            FtdResult.Error(e.message ?: "Network error", kind = kind)
         }
     }
 

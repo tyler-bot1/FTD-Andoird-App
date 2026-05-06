@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cable
@@ -127,6 +128,7 @@ fun DiagnosticHubScreen(
     onNavigateToLiveData: () -> Unit = {},
     onNavigateToCodes: () -> Unit = {},
     onNavigateToNetwork: () -> Unit = {},
+    onNavigateToTools: () -> Unit = {},
     viewModel: DiagnosticHubViewModel = hiltViewModel(),
 ) {
     val state by viewModel.workflowState.collectAsState()
@@ -335,6 +337,7 @@ fun DiagnosticHubScreen(
                             onLiveData = onNavigateToLiveData,
                             onCodes = onNavigateToCodes,
                             onNetwork = onNavigateToNetwork,
+                            onTools = onNavigateToTools,
                             onAnalyzeNow = { onNavigateToAiAnalysis(s.sid) },
                             onViewSession = { onNavigateToSession(s.sid) },
                             onEndSession = { viewModel.endSession() },
@@ -390,6 +393,7 @@ private fun DiagnosticEntryHub(
     onLiveData: () -> Unit,
     onCodes: () -> Unit,
     onNetwork: () -> Unit,
+    onTools: () -> Unit,
     onAnalyzeNow: () -> Unit,
     onViewSession: () -> Unit,
     onEndSession: () -> Unit,
@@ -456,6 +460,16 @@ private fun DiagnosticEntryHub(
             label = "Vehicle Network",
             subtitle = "Scan all ECUs on the CAN bus for module-level DTCs",
             onClick = onNetwork,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        LargeActionCard(
+            icon = Icons.Filled.Build,
+            label = "Tools",
+            subtitle = "Lab scope, dyno tuning, readiness monitors & more",
+            onClick = onTools,
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -976,7 +990,8 @@ private fun IdleHubContent(
 ) {
     val context = LocalContext.current
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-    val usbDevices = remember { viewModel.availableUsbDevices() }
+    val usbTick by viewModel.usbAttachTick.collectAsState()
+    val usbDevices = remember(usbTick) { viewModel.availableUsbDevices() }
 
     DisposableEffect(Unit) {
         val receiver = object : BroadcastReceiver() {
@@ -997,8 +1012,15 @@ private fun IdleHubContent(
         onDispose { context.unregisterReceiver(receiver) }
     }
 
+    val hasUsb = usbDevices.isNotEmpty()
+
     CenteredHubColumn {
-        Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(64.dp), tint = FtdOrange)
+        Icon(
+            if (hasUsb) Icons.Filled.Cable else Icons.Filled.Bluetooth,
+            contentDescription = null,
+            modifier = Modifier.size(64.dp),
+            tint = FtdOrange,
+        )
         Spacer(Modifier.height(16.dp))
         Text("Ready to Diagnose", style = MaterialTheme.typography.headlineMedium.copy(color = FtdGray100))
         Spacer(Modifier.height(8.dp))
@@ -1024,21 +1046,11 @@ private fun IdleHubContent(
         }
 
         Spacer(Modifier.height(32.dp))
-        Button(
-            onClick = onConnectBluetooth,
-            modifier = Modifier.fillMaxWidth(0.7f),
-            colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
-        ) {
-            Icon(Icons.Filled.Bluetooth, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (errorMessage.isNullOrBlank()) "Connect via Bluetooth" else "Try Again")
-        }
 
-        if (usbDevices.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+        if (hasUsb) {
             usbDevices.forEach { device ->
                 val label = device.productName?.takeIf { it.isNotBlank() } ?: "USB OBD Adapter"
-                OutlinedButton(
+                Button(
                     onClick = {
                         if (viewModel.hasUsbPermission(device)) {
                             onConnectUsb(device)
@@ -1053,14 +1065,42 @@ private fun IdleHubContent(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(0.7f),
-                    border = BorderStroke(1.dp, FtdOrange),
+                    colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
                 ) {
-                    Icon(Icons.Filled.Cable, contentDescription = null, tint = FtdOrange)
+                    Icon(Icons.Filled.Cable, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Connect — $label", color = FtdOrange)
+                    Text(if (errorMessage.isNullOrBlank()) "Connect USB — $label" else "Try Again — $label")
                 }
+                Spacer(Modifier.height(4.dp))
+            }
+
+            Text(
+                "USB recommended — more stable than Bluetooth",
+                style = FtdHudTileLabel.copy(color = FtdGray400),
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+
+            OutlinedButton(
+                onClick = onConnectBluetooth,
+                modifier = Modifier.fillMaxWidth(0.7f),
+                border = BorderStroke(1.dp, FtdOrange),
+            ) {
+                Icon(Icons.Filled.Bluetooth, contentDescription = null, tint = FtdOrange)
+                Spacer(Modifier.width(8.dp))
+                Text("Connect via Bluetooth", color = FtdOrange)
+            }
+        } else {
+            Button(
+                onClick = onConnectBluetooth,
+                modifier = Modifier.fillMaxWidth(0.7f),
+                colors = ButtonDefaults.buttonColors(containerColor = FtdOrange),
+            ) {
+                Icon(Icons.Filled.Bluetooth, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (errorMessage.isNullOrBlank()) "Connect via Bluetooth" else "Try Again")
             }
         }
+
     }
 }
 

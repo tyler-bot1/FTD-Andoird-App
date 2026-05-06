@@ -37,8 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,6 +67,7 @@ fun LoginScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -121,7 +124,9 @@ fun LoginScreen(
                     username = it
                     if (uiState is AuthUiState.Error) viewModel.clearError()
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { if (it.isFocused) keyboardController?.show() },
                 label = { Text("Username", color = FtdGray400) },
                 leadingIcon = {
                     Icon(Icons.Filled.Person, contentDescription = null, tint = FtdGray400)
@@ -156,7 +161,9 @@ fun LoginScreen(
                     password = it
                     if (uiState is AuthUiState.Error) viewModel.clearError()
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { if (it.isFocused) keyboardController?.show() },
                 label = { Text("Password", color = FtdGray400) },
                 leadingIcon = {
                     Icon(Icons.Filled.Lock, contentDescription = null, tint = FtdGray400)
