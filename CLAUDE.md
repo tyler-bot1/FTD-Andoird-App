@@ -52,7 +52,7 @@ If a bug is reported, pull Grafana logs first. Only fall back to `adb logcat` fo
 
 ### Grafana
 - **URL:** https://ftd-grafana-production.up.railway.app
-- **API token:** `glsa_Uy2wymNeFgFACey3iiPU6sgjAWU0ziKY_0d2e39f0`
+- **API token:** `<REDACTED — set in Railway environment or ask team lead>`
 - **All Logs dashboard:** https://ftd-grafana-production.up.railway.app/d/ffis1qt52rsowe
 - **Errors & Crashes dashboard:** https://ftd-grafana-production.up.railway.app/d/dfis1rg1rqygwf
 - **API Monitor dashboard:** https://ftd-grafana-production.up.railway.app/d/dfis1s2b36br4a
@@ -65,7 +65,7 @@ Key tags: `API` = network calls · `ObdBt` = Bluetooth/OBD · `Auth` = login/tok
 ### Curl template — PowerShell (Windows)
 ```powershell
 $GRAFANA = "https://ftd-grafana-production.up.railway.app"
-$TOKEN   = "glsa_Uy2wymNeFgFACey3iiPU6sgjAWU0ziKY_0d2e39f0"
+$TOKEN   = "<YOUR_GRAFANA_TOKEN>"
 $start   = ([int][double]::Parse((Get-Date -UFormat %s)) - 1800).ToString() + "000000000"
 $end     = [int][double]::Parse((Get-Date -UFormat %s)).ToString() + "000000000"
 
